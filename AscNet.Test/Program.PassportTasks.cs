@@ -3,7 +3,9 @@ using AscNet.Common.MsgPack;
 using AscNet.GameServer;
 using AscNet.GameServer.Game;
 using AscNet.GameServer.Handlers;
+using AscNet.Table.V2.share.fuben.repeatchallenge;
 using AscNet.Table.V2.share.passport;
+using AscNet.Table.V2.share.task;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
 using Newtonsoft.Json.Linq;
@@ -148,6 +150,12 @@ internal static partial class Program
         _ = RepeatChallengeModule.BuildLoginData(player); // initialises/normalises the mode state before seeding it
         player.SimulatedBattlefield.RepeatChallengeCleared = true;
         player.SimulatedBattlefield.RepeatChallengeLevel = 25;
+        // Per-clear serum and task targets come from the tables, so the assertions follow the authored values.
+        int serumPerClear = AscNet.Common.Util.TableReaderV2.Parse<RepeatChallengeStageTable>().Single(row => row.Id == 30_090_802).ActionPoint;
+        // Condition rows are "Id, Type, Params[1], Params[2]...": the generated Params array starts at Params[1], so
+        // the target is Params[0] and the stage filter is Params[1].
+        int serumTarget186 = AscNet.Common.Util.TableReaderV2.Parse<ConditionTable>().Single(row => row.Id == 80_186).Params[0];
+        int serumTarget255 = AscNet.Common.Util.TableReaderV2.Parse<ConditionTable>().Single(row => row.Id == 80_255).Params[0];
         int Sweep(int count)
         {
             player.SimulatedBattlefield.RepeatChallengeCleared = true;
@@ -160,20 +168,25 @@ internal static partial class Program
         }
         AssertEqual(1, Sweep(0), "empty sweep is rejected");
         AssertEqual(0, Value(80_186), "rejected sweep credits no serum");
-        AssertEqual(0, Sweep(25), "SB sweep 25 (750 serum)");
-        AssertEqual(750, Value(80_186), "750 serum credited to 80186");
-        AssertEqual(750, Value(80_255), "750 serum counted by 80255 too");
+        int batch = serumPerClear * 25;
+        AssertEqual(0, Sweep(25), "SB sweep 25");
+        AssertEqual(batch, Value(80_186), "authored serum per clear credited to 80186");
+        AssertEqual(batch, Value(80_255), "80255 counts the same serum");
         Reload();
-        AssertEqual(750, Value(80_186), "serum progress survives BSON reload");
-        ClaimGrantsExp(80_186, "SB 750 serum");
+        AssertEqual(batch, Value(80_186), "serum progress survives BSON reload");
+        // Reaching the authored target by sweeping would take target/serumPerClear clears; top the ledger instead so the
+        // claim path stays covered without thousands of reward batches.
+        player.MissionProgress.ConditionCounters[80_186] = serumTarget186;
+        ClaimGrantsExp(80_186, "SB serum target");
         long apBefore = inventory.Items.Single(item => item.Id == Inventory.ActionPoint).Count;
         inventory.Items.Single(item => item.Id == Inventory.ActionPoint).Count = 0;
-        AssertEqual(1, Sweep(1), "unaffordable sweep rejected");
+        AssertEqual(serumPerClear > 0 ? 1 : 0, Sweep(1), "unaffordable sweep follows the authored cost");
         inventory.Items.Single(item => item.Id == Inventory.ActionPoint).Count = apBefore;
-        AssertEqual(750, Value(80_255), "rejected sweep credits no serum");
-        AssertEqual(0, Sweep(25), "SB sweep 25 more (1500 total)");
-        AssertEqual(1_500, Value(80_255), "1500 serum credited to 80255");
-        ClaimGrantsExp(80_255, "SB 1500 serum");
+        AssertEqual(batch, Value(80_255), "rejected sweep credits no serum");
+        AssertEqual(0, Sweep(25), "SB sweep 25 more");
+        AssertEqual(batch * 2, Value(80_255), "both batches counted by 80255");
+        player.MissionProgress.ConditionCounters[80_255] = serumTarget255;
+        ClaimGrantsExp(80_255, "SB serum total");
 
         });
 

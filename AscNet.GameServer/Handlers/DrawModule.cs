@@ -286,7 +286,6 @@ namespace AscNet.GameServer.Handlers
         public long EndTime { get; set; }
         public int AdjustTimes { get; set; }
         public int DrawGroupId { get; set; }
-        // 4.9 XDrawActivityTargetInfo does `Max - Used` on these; absent (nil) throws in UiDrawOptional.OnStart. 0 Max = unlimited target switches.
         public int MaxSwitchDrawIdCount { get; set; }
         public int SwitchDrawIdCount { get; set; }
         public List<int> TargetTemplateIds { get; set; } = new();
@@ -460,6 +459,7 @@ namespace AscNet.GameServer.Handlers
         public static void DrawSetUseDrawIdRequestHandler(Session session, Packet.Request packet)
         {
             DrawSetUseDrawIdRequest request = packet.Deserialize<DrawSetUseDrawIdRequest>();
+            session.log.Info($"DrawSetUseDrawId drawId={request.DrawId}");
             int switchCount = DrawManager.SetUseDrawId(session.player, request.DrawId);
             if (switchCount > 0)
                 session.player.Save();

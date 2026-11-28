@@ -1,0 +1,64 @@
+{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "local",
+        "tag": "dns-local"
+      }
+    ],
+    "final": "dns-local"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "address": [
+        "172.19.0.1/30",
+        "fd00::1/126"
+      ],
+      "mtu": 1400,
+      "auto_route": true,
+      "strict_route": false,
+      "stack": "gvisor",
+      "include_package": [
+        "com.kurogame.haru.hero"
+      ]
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "http",
+      "tag": "mitm",
+      "server": "127.0.0.1",
+      "server_port": 8081
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "network": "udp",
+        "action": "reject"
+      },
+      {
+        "action": "route",
+        "outbound": "mitm"
+      }
+    ],
+    "final": "direct"
+  }
+}

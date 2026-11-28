@@ -770,6 +770,7 @@ namespace AscNet.GameServer.Handlers
             if (Common.Common.config.SkipCommonGuides)
                 GuideModule.SkipCommonGuides(session.player);
             GuideModule.ReconcileStageCompletedGuides(session.player, session.stage);
+            FightModule.ReconcileMainLineLastPassStages(session);
             List<TimeLimitCtrlConfigList> timeLimitControls = BuildTimeLimitControlConfigList();
             NotifyLogin notifyLogin = new()
             {

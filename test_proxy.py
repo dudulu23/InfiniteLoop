@@ -208,6 +208,30 @@ class ProxyRoutingTests(unittest.TestCase):
             proxy.request(flow)
         self.assertEqual(9, flow.request.port)
 
+    def test_android_config_tab_routes_to_ascnet(self):
+        # The Android client asks for the same bootstrap file under its own platform segment.
+        flow = self.flow(
+            "/prod/client/config/YHcyljDAVMYA6tK8/com.kurogame.punishing.grayraven.en/4.8.0/android/config.tab",
+            "prod-encdn-ak.pgr-game.com")
+        with patch.dict(os.environ, {"ASCNET_PROXY_TARGET": "http://127.0.0.1:9"}, clear=False):
+            proxy.request(flow)
+        self.assertEqual(9, flow.request.port)
+
+    def test_android_cn_config_rewrites_gates(self):
+        # com.kurogame.haru.hero is the CN Android package; its rows and gate are the CN ones.
+        flow = self.flow("/prod/client/config/key/com.kurogame.haru.hero/4.9.1/android/config.tab",
+                         "prod-zspns-txcdn.kurogame.com")
+        body = ("DocumentVersion\tstring\t4.9.1\r\n"
+                "ServerListStr\tstring\t星火服#https://gate.example/api/Login/Login\r\n"
+                "ChannelServerListStr\tstring\t18#星火服#https://gate.example/api/Login/Login\r\n")
+        with patch.dict(os.environ, {"ASCNET_PROXY_TARGET": "http://127.0.0.1:8080"}):
+            proxy.request(flow)
+            flow.response = SimpleNamespace(status_code=200, content=body.encode(), headers={})
+            proxy.response(flow)
+        result = flow.response.content.decode()
+        self.assertEqual(2, result.count("http://127.0.0.1:8080/api/Login/Login-cn"))
+        self.assertNotIn("gate.example", result)
+
     def test_every_krsdk_bin_api_host_routes_to_ascnet(self):
         # KR_SDKAPI_URL / KR_PlayerAddress(Second) are identical in the EN, KR and JP KRSDK.bin.
         for host in ("sdkapi.kurogame-service.com", "sdkapi2.kurogame-service.com", "sdkapi.kurogame-service.xyz"):
@@ -261,6 +285,25 @@ class ProxyRoutingTests(unittest.TestCase):
                 self.assertEqual("http://127.0.0.1:8080/api/Login/Login-cn?loginType=5&userId=1&token=test", gate_url + "?loginType=5&userId=1&token=test")
                 self.assertNotIn("gate.example", result)
 
+    def test_config_pins_application_version_to_the_requested_client_build(self):
+        # The retail CDN moves ApplicationVersion ahead of the installed build; the client compares
+        # and refuses to start. The request path carries the client's own build, so pin to that.
+        for client_version, cdn_version in (("4.9.0", "4.9.1"), ("4.8.0", "4.9.0")):
+            with self.subTest(client=client_version, cdn=cdn_version):
+                flow = self.flow(
+                    f"/prod/client/config/key/com.kurogame.haru.kuro/{client_version}/standalone/config.tab",
+                    "prod-zspns-txcdn.kurogame.com")
+                body = (f"ApplicationVersion\tstring\t{cdn_version}\r\n"
+                        "DocumentVersion\tstring\t4.8.12\r\n"
+                        "ServerListStr\tstring\t星火服#https://gate.example/api/Login/Login\r\n")
+                with patch.dict(os.environ, {"ASCNET_PROXY_TARGET": "http://127.0.0.1:8080"}):
+                    proxy.request(flow)
+                    flow.response = SimpleNamespace(status_code=200, content=body.encode(), headers={})
+                    proxy.response(flow)
+                result = flow.response.content.decode()
+                self.assertIn(f"ApplicationVersion\tstring\t{client_version}\r\n", result)
+                self.assertIn("DocumentVersion\tstring\t4.8.12\r\n", result)
+
     def test_cn_patch_and_agreement_stay_upstream(self):
         for host, path in (("prod-zspns-txcdn.kurogame.com", "/prod/client/patch/key/com.kurogame.haru.kuro/4.8.0/standalone/4.8.12/launch/index"),
                            ("pro-cdn-sdk.kurogame.com", "/pro/G148/19/agreement.json?pkgid=A1393")):
@@ -297,6 +340,43 @@ class ProxyRoutingTests(unittest.TestCase):
         flow = self.flow("/sdk/trade/v1/order/query", "sdkapi2.kurogame.com")
         proxy.request(flow)
         self.assertEqual("sdkapi2.kurogame.com", flow.request.host)
+
+    def test_cdn_mirror_replaces_both_cdn_rows(self):
+        # Resource downloads must come from cdn_mirror.py, not Kuro's CDN, so an old build
+        # stays installable. Every other row keeps its upstream value.
+        flow = self.flow("/prod/client/config/key/com.kurogame.haru.hero/4.9.1/android/config.tab",
+                         "prod-zspns-txcdn.kurogame.com")
+        body = ("ApplicationVersion\tstring\t4.9.1\r\n"
+                "PrimaryCdns\tstring\thttp://prod-zspns-txcdn.kurogame.com/prod\r\n"
+                "SecondaryCdns\tstring\thttp://prod-zspnsalicdn.kurogame.com/prod\r\n"
+                "DocumentVersion\tstring\t4.9.11\r\n"
+                "IndexSha1\tstring\tabc123\r\n")
+        with patch.dict(os.environ, {"ASCNET_PROXY_TARGET": "http://127.0.0.1:8080",
+                                     "ASCNET_CDN_MIRROR": "http://192.168.1.5:8090/prod/"}):
+            proxy.request(flow)
+            flow.response = SimpleNamespace(status_code=200, content=body.encode(), headers={})
+            proxy.response(flow)
+
+        result = flow.response.content.decode()
+        self.assertIn("PrimaryCdns\tstring\thttp://192.168.1.5:8090/prod\r\n", result)
+        self.assertIn("SecondaryCdns\tstring\thttp://192.168.1.5:8090/prod\r\n", result)
+        self.assertNotIn("prod-zspns", result)
+        self.assertIn("DocumentVersion\tstring\t4.9.11\r\n", result)
+        self.assertIn("IndexSha1\tstring\tabc123\r\n", result)
+
+    def test_cdn_mirror_unset_keeps_the_upstream_cdn_list(self):
+        flow = self.flow("/prod/client/config/key/com.kurogame.haru.hero/4.9.1/android/config.tab",
+                         "prod-zspns-txcdn.kurogame.com")
+        body = ("PrimaryCdns\tstring\thttp://prod-zspns-txcdn.kurogame.com/prod\r\n"
+                "SecondaryCdns\tstring\thttp://prod-zspnsalicdn.kurogame.com/prod\r\n")
+        environment = {key: value for key, value in os.environ.items() if key != "ASCNET_CDN_MIRROR"}
+        environment["ASCNET_PROXY_TARGET"] = "http://127.0.0.1:8080"
+        with patch.dict(os.environ, environment, clear=True):
+            proxy.request(flow)
+            flow.response = SimpleNamespace(status_code=200, content=body.encode(), headers={})
+            proxy.response(flow)
+
+        self.assertEqual(body, flow.response.content.decode())
 
 
 if __name__ == "__main__":

@@ -15,38 +15,47 @@ namespace AscNet.SDKServer.Controllers
             versions = JsonConvert.DeserializeObject<Dictionary<string, ServerVersionConfig>>(File.ReadAllText(JsonSnapshot.ResolvePath("Configs/version_config.json")))!;
         }
 
+        // The client builds its CDN base path with a platform segment of its own (XLaunchUpdatePlatform._GetPlatformPath in the
+        // launch Lua): the PC/Steam client uses ".../client/{config,patch}/<identifier>/<version>/standalone", the Android client
+        // ".../android". The segment only selects the client's local directory layout, so both are served from the same rows.
+        private static readonly string[] ClientPlatforms = ["standalone", "android"];
+
+        private static readonly System.Text.RegularExpressions.Regex VersionSegmentPattern =
+            new(@"^\d+(\.\d+){1,3}$", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        private static readonly (string File, Func<HttpContext, string> Handler)[] PlatformNoticeFiles =
+        [
+            ("LoginNotice.json", HandleLoginNoticeRequest),
+            ("ScrollTextNotice.json", HandleScrollTextNoticeRequest),
+            ("ScrollPicNotice.json", HandleScrollPicNoticeRequest),
+            ("GameNotice.json", HandleGameNoticeRequest),
+            ("SecondMenuNotice.json", HandleSecondMenuNoticeRequest),
+            ("PopUpPicNotice.json", HandlePopUpPicNoticeRequest),
+        ];
+
         public static void Register(WebApplication app)
         {
-            app.MapGet("/prod/client/config/{package}/{version}/standalone/config.tab", HandleConfigRequest);
-            app.MapGet("/prod/client/config/{cdnKey}/{package}/{version}/standalone/config.tab", HandleConfigRequest);
+            foreach (string platform in ClientPlatforms)
+            {
+                app.MapGet($"/prod/client/config/{{package}}/{{version}}/{platform}/config.tab", HandleConfigRequest);
+                app.MapGet($"/prod/client/config/{{cdnKey}}/{{package}}/{{version}}/{platform}/config.tab", HandleConfigRequest);
 
-            app.MapGet("/prod/client/notice/config/{package}/{version}/LoginNotice.json", HandleLoginNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/LoginNotice.json", HandleLoginNoticeRequest);
-            app.MapGet("/prod/client/notice/{package}/{version}/standalone/LoginNotice.json", HandleLoginNoticeRequest);
-            app.MapGet("/prod/client/notice/{cdnKey}/{package}/{version}/standalone/LoginNotice.json", HandleLoginNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{package}/{version}/ScrollTextNotice.json", HandleScrollTextNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/ScrollTextNotice.json", HandleScrollTextNoticeRequest);
-            app.MapGet("/prod/client/notice/{package}/{version}/standalone/ScrollTextNotice.json", HandleScrollTextNoticeRequest);
-            app.MapGet("/prod/client/notice/{cdnKey}/{package}/{version}/standalone/ScrollTextNotice.json", HandleScrollTextNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{package}/{version}/ScrollPicNotice.json", HandleScrollPicNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/ScrollPicNotice.json", HandleScrollPicNoticeRequest);
-            app.MapGet("/prod/client/notice/{package}/{version}/standalone/ScrollPicNotice.json", HandleScrollPicNoticeRequest);
-            app.MapGet("/prod/client/notice/{cdnKey}/{package}/{version}/standalone/ScrollPicNotice.json", HandleScrollPicNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{package}/{version}/GameNotice.json", HandleGameNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/GameNotice.json", HandleGameNoticeRequest);
-            app.MapGet("/prod/client/notice/{package}/{version}/standalone/GameNotice.json", HandleGameNoticeRequest);
-            app.MapGet("/prod/client/notice/{cdnKey}/{package}/{version}/standalone/GameNotice.json", HandleGameNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{package}/{version}/SecondMenuNotice.json", HandleSecondMenuNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/SecondMenuNotice.json", HandleSecondMenuNoticeRequest);
-            app.MapGet("/prod/client/notice/{package}/{version}/standalone/SecondMenuNotice.json", HandleSecondMenuNoticeRequest);
-            app.MapGet("/prod/client/notice/{cdnKey}/{package}/{version}/standalone/SecondMenuNotice.json", HandleSecondMenuNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{package}/{version}/PopUpPicNotice.json", HandlePopUpPicNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/PopUpPicNotice.json", HandlePopUpPicNoticeRequest);
-            app.MapGet("/prod/client/notice/{package}/{version}/standalone/PopUpPicNotice.json", HandlePopUpPicNoticeRequest);
-            app.MapGet("/prod/client/notice/{cdnKey}/{package}/{version}/standalone/PopUpPicNotice.json", HandlePopUpPicNoticeRequest);
+                foreach ((string file, Func<HttpContext, string> handler) in PlatformNoticeFiles)
+                {
+                    app.MapGet($"/prod/client/notice/{{package}}/{{version}}/{platform}/{file}", handler);
+                    app.MapGet($"/prod/client/notice/{{cdnKey}}/{{package}}/{{version}}/{platform}/{file}", handler);
+                }
+            }
+
+            // The config-scoped notice set carries no platform segment.
+            foreach ((string file, Func<HttpContext, string> handler) in PlatformNoticeFiles)
+            {
+                app.MapGet($"/prod/client/notice/config/{{package}}/{{version}}/{file}", handler);
+                app.MapGet($"/prod/client/notice/config/{{cdnKey}}/{{package}}/{{version}}/{file}", handler);
+            }
+
             app.MapGet("/prod/client/notice/pic/{fileName}", HandleNoticePicRequest);
             app.MapGet("/prod/client/notice/html/{fileName}", HandleNoticeHtmlRequest);
-
 
             // Client log/feedback uploads (EN and TW) are accepted and discarded locally.
             app.Map("/feedback", () => "1");
@@ -202,8 +211,10 @@ namespace AscNet.SDKServer.Controllers
 
         private static bool TryGetNoticeVersionDirectory(string version, out string versionDirectory)
         {
+            string? newest = null;
             foreach (string candidate in NoticeVersionDirectories())
             {
+                newest ??= candidate; // version sets come first, newest first
                 if (string.Equals(Path.GetFileName(candidate), version, StringComparison.OrdinalIgnoreCase))
                 {
                     versionDirectory = candidate;
@@ -211,8 +222,18 @@ namespace AscNet.SDKServer.Controllers
                 }
             }
 
-            versionDirectory = string.Empty;
-            return false;
+            // A client one build ahead of the curated notice set (the Android client asks for 4.9.1 while the notices are
+            // 4.9.0) keeps the newest published set rather than losing every notice; HandleConfigRequest resolves an
+            // unknown version to the newest configuration the same way. Only a plain version string may take that route:
+            // anything else stays a miss so a traversal or junk route value cannot reach a fixture.
+            if (newest is null || !VersionSegmentPattern.IsMatch(version))
+            {
+                versionDirectory = string.Empty;
+                return false;
+            }
+
+            versionDirectory = newest;
+            return true;
         }
 
         private static bool TryBuildNoticeHtml(string fileName, out string html)
@@ -317,7 +338,7 @@ namespace AscNet.SDKServer.Controllers
             remoteConfigs.AddConfig("MtpEnabled", false);
             remoteConfigs.AddConfig("MemoryLimit", 2048);
             remoteConfigs.AddConfig("CloseMsgEncrypt", false);
-            remoteConfigs.AddConfig("ServerListStr", $"{Common.Common.config.GameServer.RegionName}#{publicHttpOrigin}/api/Login/Login");
+            remoteConfigs.AddConfig("ServerListStr", $"{Common.Common.config.GameServer.RegionName}#{GateLoginUrl(package, publicHttpOrigin)}");
             remoteConfigs.AddConfig("AndroidPayCallbackUrl", $"{publicHttpOrigin}/api/XPay/HeroHgAndroidPayResult");
             remoteConfigs.AddConfig("IosPayCallbackUrl", $"{publicHttpOrigin}/api/XPay/HeroHgIosPayResult");
             remoteConfigs.AddConfig("WatermarkEnabled", false);
@@ -326,7 +347,7 @@ namespace AscNet.SDKServer.Controllers
             remoteConfigs.AddConfig("DownloadMethod", 1);
             remoteConfigs.AddConfig("PcPayCallbackList", $"{publicHttpOrigin}/api/XPay/KuroPayResult");
             remoteConfigs.AddConfig("WatermarkType", 2);
-            remoteConfigs.AddConfig("ChannelServerListStr", $"1#{Common.Common.config.GameServer.RegionName}#{publicHttpOrigin}/api/Login/Login");
+            remoteConfigs.AddConfig("ChannelServerListStr", $"1#{Common.Common.config.GameServer.RegionName}#{GateLoginUrl(package, publicHttpOrigin)}");
             remoteConfigs.AddConfig("IsHideFunc", false);
             remoteConfigs.AddConfig("IsHideFuncAndroid", false);
         }
@@ -348,7 +369,7 @@ namespace AscNet.SDKServer.Controllers
             remoteConfigs.AddConfig("MtpEnabled", true);
             remoteConfigs.AddConfig("MemoryLimit", 2048);
             remoteConfigs.AddConfig("CloseMsgEncrypt", false);
-            remoteConfigs.AddConfig("ServerListStr", CurrentServerListStr(publicHttpOrigin));
+            remoteConfigs.AddConfig("ServerListStr", CurrentServerListStr(GateLoginUrl(package, publicHttpOrigin)));
             // TW's authoritative config carries no IndexMd5; only emit it where the region publishes one.
             if (versionConfig.IndexMd5 is not null)
                 remoteConfigs.AddConfig("IndexMd5", versionConfig.IndexMd5);
@@ -373,7 +394,7 @@ namespace AscNet.SDKServer.Controllers
             remoteConfigs.AddConfig("ParallelQueueSize", "3-7");
             remoteConfigs.AddConfig("WatermarkType", 0);
             remoteConfigs.AddConfig("IsPCPayEnable", true);
-            remoteConfigs.AddConfig("ChannelServerListStr", CurrentChannelServerListStr(publicHttpOrigin));
+            remoteConfigs.AddConfig("ChannelServerListStr", CurrentChannelServerListStr(GateLoginUrl(package, publicHttpOrigin)));
             remoteConfigs.AddConfig("IsHeXie", false);
             remoteConfigs.AddConfig("IsHideFunc", false);
             remoteConfigs.AddConfig("IsHideFuncAndroid", false);
@@ -384,15 +405,23 @@ namespace AscNet.SDKServer.Controllers
             remoteConfigs.AddConfig("AuthIsVolKey", "volcdn");
         }
 
-        private static string CurrentServerListStr(string publicHttpOrigin)
+        // Generated (non-curated) rows are region-neutral, so they must still name the package's own gate: the gate path is what
+        // tells the game server which region's tables the client has (ClientRegions, same discriminator GateRegionRows applies
+        // to curated rows). Without it a TW/KR/JP/CN client would log in as EN and be served ids from the shared EN tables.
+        private static string GateLoginUrl(string package, string publicHttpOrigin)
         {
-            string loginUrl = $"{publicHttpOrigin}/api/Login/Login";
+            string? region = ClientRegions.FromPackage(package);
+            return $"{publicHttpOrigin}/api/Login/Login" + (region is null ? string.Empty : "-" + region);
+        }
+
+        private static string CurrentServerListStr(string loginUrl)
+        {
             return $"NorthAmerica#{loginUrl}|Europe#{loginUrl}|Asia-Pacific#{loginUrl}";
         }
 
-        private static string CurrentChannelServerListStr(string publicHttpOrigin)
+        private static string CurrentChannelServerListStr(string loginUrl)
         {
-            return $"default#Globle#{publicHttpOrigin}/api/Login/Login";
+            return $"default#Globle#{loginUrl}";
         }
 
         private static (string PrimaryCdns, string SecondaryCdns, int Channel) GetPackageConfig(string package, bool currentClient)
@@ -400,6 +429,13 @@ namespace AscNet.SDKServer.Controllers
             return package switch
             {
                 "com.kurogame.haru.kuro" => (
+                    "http://prod-zspns-txcdn.kurogame.com/prod",
+                    "http://prod-zspnsalicdn.kurogame.com/prod",
+                    5),
+                // AscNet policy, not a recovered retail value: no locally available authority publishes the CN Android
+                // package's CDN list, so it shares the CN family and channel the CN package uses. Only used when no curated
+                // config rows exist for this package; curated rows always win.
+                "com.kurogame.haru.hero" => (
                     "http://prod-zspns-txcdn.kurogame.com/prod",
                     "http://prod-zspnsalicdn.kurogame.com/prod",
                     5),
@@ -469,7 +505,9 @@ namespace AscNet.SDKServer.Controllers
 
         private static string GetRouteValue(HttpContext ctx, string key)
         {
-            return (string)ctx.Request.RouteValues[key]!;
+            // A handler invoked without routing (the test harness calls them through reflection) has no route values at all;
+            // returning null there violates the string contract and makes Path.Combine throw.
+            return ctx.Request.RouteValues.TryGetValue(key, out object? value) && value is string text ? text : string.Empty;
         }
 
         private static bool TryReadNoticeFixture(HttpContext ctx, string fileName, out string fixtureJson)
@@ -483,7 +521,9 @@ namespace AscNet.SDKServer.Controllers
 
             // A region's own live notice set (Notices/<version>/<package>/) wins; without one the version's set is served.
             string regionDirectory = Path.Combine(versionDirectory, Path.GetFileName(GetRouteValue(ctx, "package")));
-            string path = Path.Combine(Directory.Exists(regionDirectory) ? regionDirectory : versionDirectory, fileName);
+            if (!Directory.Exists(regionDirectory))
+                regionDirectory = RegionNoticeDirectory(versionDirectory, Path.GetFileName(GetRouteValue(ctx, "package"))) ?? versionDirectory;
+            string path = Path.Combine(regionDirectory, fileName);
             if (!File.Exists(path))
             {
                 fixtureJson = string.Empty;
@@ -494,6 +534,21 @@ namespace AscNet.SDKServer.Controllers
             return true;
         }
 
+
+        // A curated notice set is keyed by the package that published it; a sibling package of the same region (the Android CN
+        // package com.kurogame.haru.hero next to the PC CN com.kurogame.haru.kuro) reuses that set instead of the version-wide
+        // one, which is what ClientRegions already says about the two packages.
+        private static string? RegionNoticeDirectory(string versionDirectory, string package)
+        {
+            string? region = ClientRegions.FromPackage(package);
+            if (region is null || !Directory.Exists(versionDirectory))
+                return null;
+
+            return Directory.GetDirectories(versionDirectory)
+                .Where(directory => ClientRegions.FromPackage(Path.GetFileName(directory)) == region)
+                .OrderBy(Path.GetFileName, StringComparer.Ordinal)
+                .FirstOrDefault();
+        }
 
         private static string Serialize(object? value)
         {

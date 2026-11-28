@@ -49,7 +49,44 @@ namespace AscNet.GameServer
         private static readonly ConcurrentDictionary<long, int> ClientPacketNos = new();
         internal static void ResetClientPacketNo(long playerId) => ClientPacketNos.TryRemove(playerId, out _);
         internal static int LastClientPacketNo(long playerId, int unknown) => ClientPacketNos.GetValueOrDefault(playerId, unknown);
+        // Throttles the post-request task snapshot pass; it walks every current task row.
+        internal long LastTaskSnapshotTick;
         internal bool GuildIdentityReady;
+        // Request-name audit trail: the redirected console log can stay buffered (or lose its file handle when the
+        // launcher rotates bridge.out.log), so a client whose progress silently fails leaves no trace. Disabled
+        // with ASCNET_REQUEST_AUDIT=0, and truncated at 2 MB so it cannot grow without bound.
+        private static readonly object RequestAuditLock = new();
+        private static readonly Lazy<string> RequestAuditPath = new(() =>
+        {
+            DirectoryInfo? directory = new(AppContext.BaseDirectory);
+            while (directory is not null)
+            {
+                if (Directory.Exists(Path.Combine(directory.FullName, "Resources", "table")))
+                    return Path.Combine(directory.FullName, ".runtime", "request-audit.log");
+                directory = directory.Parent;
+            }
+            return Path.Combine(Directory.GetCurrentDirectory(), ".runtime", "request-audit.log");
+        });
+
+        private static void AuditRequest(string entry)
+        {
+            if (Environment.GetEnvironmentVariable("ASCNET_REQUEST_AUDIT") == "0")
+                return;
+            try
+            {
+                lock (RequestAuditLock)
+                {
+                    string path = RequestAuditPath.Value;
+                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    FileInfo auditFile = new(path);
+                    if (auditFile.Exists && auditFile.Length > 2 * 1024 * 1024)
+                        auditFile.Delete();
+                    File.AppendAllText(path, $"{DateTime.Now:HH:mm:ss.fff} {entry}{Environment.NewLine}");
+                }
+            }
+            catch (Exception) { }
+        }
+
         public readonly Logger log;
         private int startState;
         private int packetNo = 0;
@@ -182,11 +219,17 @@ namespace AscNet.GameServer
                         try { Handlers.MaintainerActionModule.EnsureResets(this); }
                         catch (MongoDB.Driver.MongoException exception) { log.Warn("Maintainer Action reset could not be saved; retrying on the next request.", exception); }
                     }
+                    long handlerStart = Environment.TickCount64;
                     requestPacketHandler.Invoke(this, request);
+                    long handlerElapsed = Environment.TickCount64 - handlerStart;
                     if (Volatile.Read(ref disconnectState) == 0)
                     {
+                        long postStart = Environment.TickCount64;
                         Handlers.TaskModule.SendSnapshotTaskSync(this);
                         ReconcileArchiveAfterRequest();
+                        long postElapsed = Environment.TickCount64 - postStart;
+                        if (handlerElapsed + postElapsed >= 100)
+                            log.Warn($"Slow request {request.Name}: handler={handlerElapsed}ms post={postElapsed}ms");
                     }
                 }
             }
@@ -226,12 +269,18 @@ namespace AscNet.GameServer
             }
             int prevBuf = 0;
             byte[] msg = new byte[InitialReceiveBufferLength];
+            AuditRequest($"<connected {id}>");
 
             while (Volatile.Read(ref disconnectState) == 0)
             {
                 try
                 {
-                    using CancellationTokenSource idleTimeout = new(TimeSpan.FromSeconds(10));
+                    // ASCNET_SESSION_IDLE_SECONDS raises the idle window for slow hosts / harness runs; default stays 10s.
+                    using CancellationTokenSource idleTimeout = new(
+                        int.TryParse(Environment.GetEnvironmentVariable("ASCNET_SESSION_IDLE_SECONDS"), out int idleSeconds)
+                        && idleSeconds > 0
+                            ? TimeSpan.FromSeconds(idleSeconds)
+                            : TimeSpan.FromSeconds(10));
                     int len = await stream.ReadAsync(
                         msg.AsMemory(prevBuf, msg.Length - prevBuf),
                         idleTimeout.Token);
@@ -307,6 +356,8 @@ namespace AscNet.GameServer
 
                         foreach (var packet in packets)
                         {
+                            // Which request failed: the catch below is outside the switch, so the name is hoisted.
+                            string lastRequestName = string.Empty;
                             try
                             {
                                 switch (packet.Type)
@@ -314,15 +365,17 @@ namespace AscNet.GameServer
                                     case Packet.ContentType.Request:
                                         Packet.Request request = MessagePackSerializer.Deserialize<Packet.Request>(packet.Content, Packet.InboundOptions);
                                         string requestName = request.Name ?? string.Empty;
+                                        lastRequestName = requestName;
                                         if (player is not null && packet.No > 0 && requestName != "ReconnectRequest")
                                             ClientPacketNos.AddOrUpdate(player.PlayerData.Id, packet.No, (_, old) => Math.Max(old, packet.No));
+                                        AuditRequest(requestName);
                                         ProbeBigWorldPacket("in", requestName, request.Content ?? [], request.Id, 0);
                                         RequestPacketHandlerDelegate? requestPacketHandler = PacketFactory.GetRequestPacketHandler(requestName);
                                         if (requestPacketHandler is not null)
                                         {
                                             // TODO: with new logger this will be unnecessary
                                             if (ShouldLogPacket(requestName))
-                                                log.Info($"Request received: nameLength={request.Name?.Length ?? 0}, contentBytes={request.Content?.Length ?? 0}, id={request.Id}");
+                                                log.Info($"Request received: name={requestName}, contentBytes={request.Content?.Length ?? 0}, id={request.Id}");
                                             InvokeRequestHandler(requestPacketHandler, request);
                                         }
                                         else
@@ -362,14 +415,26 @@ namespace AscNet.GameServer
                             }
                             catch (Exception ex)
                             {
-                                log.Error($"Failed to invoke handler: type={(int)packet.Type}, contentBytes={packet.Content?.Length ?? 0}, error={ex.GetType().Name}");
+                                // The type name alone made an unsupported storage operation impossible to locate; the message
+                                // names the operator/stage, and a missing local capability is reported with its stack.
+                                log.Error(
+                                    $"Failed to invoke handler: type={(int)packet.Type}, name={lastRequestName}, " +
+                                    $"contentBytes={packet.Content?.Length ?? 0}, error={ex.GetType().Name}: {ex.Message}" +
+                                    (ex is NotSupportedException ? Environment.NewLine + ex : string.Empty));
                             }
                         }
                     }
 
                 }
-                catch (Exception)
+                catch (Exception ex) when (ex is ObjectDisposedException or System.IO.IOException or OperationCanceledException
+                    || Volatile.Read(ref disconnectState) != 0)
                 {
+                    // Expected teardown: the peer closed, the idle window elapsed, or the session was disconnected.
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    log.Error($"Receive loop aborted: {ex.GetType().Name}: {ex.Message}");
                     break;
                 }
             }
@@ -718,6 +783,7 @@ namespace AscNet.GameServer
             finally
             {
                 log.Warn($"{id} disconnected");
+                AuditRequest($"<disconnected {id}>");
                 _ = writer.CompleteAsync();
                 Server.Instance.Sessions.TryRemove(id, out _);
             }

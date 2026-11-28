@@ -857,8 +857,25 @@ namespace AscNet.GameServer.Handlers
             });
         }
 
+        // Temporary CN diagnostic bypass: the CN client ships a different Task.tab, so EN-derived
+        // task rows it cannot resolve stall its task module. Enabled only by ASCNET_MINIMAL_TASKS=1.
+        // This suppresses task pushes; it is a client-compatibility workaround, not a table fix.
+        private static readonly bool MinimalTaskPush =
+            Environment.GetEnvironmentVariable("ASCNET_MINIMAL_TASKS") == "1";
+
+        // Diagnostic bypass for a client whose installed Task.tab lacks some retail rows (CN 4.8).
+        // ASCNET_SKIP_TASK_IDS carries a comma-separated runtime id list; empty disables filtering.
+        // Ids come from the deployment environment, not from server code.
+        private static readonly IReadOnlySet<int> SkipTaskIds = new HashSet<int>(
+            (Environment.GetEnvironmentVariable("ASCNET_SKIP_TASK_IDS") ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(value => int.TryParse(value, out int id) ? id : 0)
+                .Where(id => id > 0));
+
         public static List<LoginTask> BuildTaskData(Session session)
         {
+            if (MinimalTaskPush)
+                return [];
             EnsureMissionResets(session);
             List<LoginTask> tasks = BuildStoryTaskProgress(session)
                 .Select(ToLoginTask)
@@ -919,6 +936,7 @@ namespace AscNet.GameServer.Handlers
                 Id = task.Id, State = task.State, RecordTime = task.RecordTime,
                 Schedule = task.Schedule.Select(value => new LoginTaskSchedule { Id = value.Id, Value = value.Value }).ToList()
             }));
+            tasks = tasks.Where(task => !SkipTaskIds.Contains((int)task.Id)).ToList();
             session.TaskSnapshotProgress = tasks.Where(task => SnapshotTaskIds.Value.Contains((int)task.Id))
                 .ToDictionary(task => (int)task.Id, task => (task.Schedule[0].Value, task.State));
             return tasks;
@@ -942,6 +960,12 @@ namespace AscNet.GameServer.Handlers
 
         public static void SendTaskSync(Session session)
         {
+            if (MinimalTaskPush)
+            {
+                session.SendPush(new NotifyTask { Tasks = new() { Tasks = [] } });
+                return;
+            }
+
             NotifyTask notification = BuildTaskSync(session);
             session.SendPush(notification);
             RememberSync(session, notification);
@@ -991,6 +1015,7 @@ namespace AscNet.GameServer.Handlers
                         .Concat(BigWorld.BigWorldTaskModule.BuildTasks(session))
                         .GroupBy(x => x.Id)
                         .Select(x => x.First())
+                        .Where(task => !SkipTaskIds.Contains((int)task.Id))
                         .ToList()
                 }
             };
@@ -1003,11 +1028,19 @@ namespace AscNet.GameServer.Handlers
                 session.TaskSnapshotProgress[(int)task.Id] = (task.Schedule[0].Value, task.State);
         }
 
+        private const int SnapshotThrottleMs = 150;
+
         internal static void SendSnapshotTaskSync(Session session)
         {
             if (session.player is null || session.character is null || session.inventory is null || session.stage is null
                 || session.TaskSnapshotProgress is null)
                 return;
+            // This pass evaluates every current task row and runs after every request. Throttle it so
+            // burst flows (shop purchases, reward claims) do not repeat the whole scan for each packet.
+            long nowTick = Environment.TickCount64;
+            if (nowTick - session.LastTaskSnapshotTick < SnapshotThrottleMs)
+                return;
+            session.LastTaskSnapshotTick = nowTick;
             // A rejected task intent must not consume its owner's pending claim in the post-request snapshot pass.
             if (session.player.BiancaTheatre.PendingMutation?.ResponseName is nameof(FinishTaskResponse) or nameof(FinishMultiTaskResponse)
                 || session.player.Theatre3.PendingMutation?.ResponseName is nameof(FinishTaskResponse) or nameof(FinishMultiTaskResponse)
@@ -1019,7 +1052,9 @@ namespace AscNet.GameServer.Handlers
             DateTimeOffset now = DateTimeOffset.UtcNow;
             foreach (CurrentTaskTable task in SnapshotTasksByPriority.Value)
             {
-                if (!IsCurrentTaskVisibleAtLogin(task, now))
+                // The snapshot pass runs after every request; it must honour the same
+                // client-compatibility id filter or it reintroduces the missing rows.
+                if (SkipTaskIds.Contains(task.Id) || !IsCurrentTaskVisibleAtLogin(task, now))
                     continue;
                 (int conditionId, int count, int state) = EvaluateCurrentTask(session, task, now);
                 (int Value, int State) value = (count, state);
@@ -1044,19 +1079,22 @@ namespace AscNet.GameServer.Handlers
         public static void SendCurrentTaskBatch(Session session, IReadOnlyCollection<int> taskIds)
         {
             EnsureMissionResets(session);
-            HashSet<int> selectedIds = taskIds.ToHashSet();
+            // Apply the same client-compatibility id filter as BuildTaskData/SendTaskSync so
+            // this direct batch path cannot reintroduce a task the client cannot resolve.
+            List<int> eligibleIds = taskIds.Where(id => !SkipTaskIds.Contains(id)).ToList();
+            HashSet<int> selectedIds = eligibleIds.ToHashSet();
             List<MissionTaskProgress> progress = BuildCurrentTaskProgress(session, loginOnly: false)
                 .Where(x => selectedIds.Contains(x.TaskId))
                 .ToList();
             HashSet<int> catalogIds = progress.Select(x => x.TaskId).ToHashSet();
-            progress.AddRange(taskIds
+            progress.AddRange(eligibleIds
                 .Where(taskId => !catalogIds.Contains(taskId) && !Theatre6Module.IsMetaTask(taskId) && !BigWorld.BigWorldTaskModule.IsTask(taskId))
                 .Select(taskId => new MissionTaskProgress(taskId, taskId, 0, TaskStateActive)));
             session.SendPush(new NotifyTask
             {
                 Tasks = new()
                 {
-                    Tasks = progress.Select(ToSyncTask).Concat(BigWorld.BigWorldTaskModule.BuildTasks(session, taskIds)).ToList()
+                    Tasks = progress.Select(ToSyncTask).Concat(BigWorld.BigWorldTaskModule.BuildTasks(session, eligibleIds)).ToList()
                 }
             });
             RememberSnapshotTaskProgress(session, progress);

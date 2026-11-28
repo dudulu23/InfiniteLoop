@@ -83,7 +83,7 @@ internal partial class ShopModule
                 session.player.Save();
                 if (items.ItemDataList.Count > 0)
                     session.SendPush(items);
-                response.ClientShop = BuildClientShop(request.Id, session.player);
+                response.ClientShop = BuildClientShop(request.Id, session.player, session.character);
             }
         }
         if (code != 0 && reconciled)

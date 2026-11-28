@@ -14,6 +14,11 @@ namespace AscNet.SDKServer.Controllers
         private const string LocalToken = "ascnet-local-token";
         private const string LocalOauthCode = "ascnet-local-oauth-code";
         private const string LocalAccessToken = "ascnet-local-access-token";
+        // Buffered JSON body for .lg endpoints that accept a JSON payload (see Register's middleware).
+        private const string JsonBodyItemKey = "ascnet.sdk.json.body";
+        // Local SDK login only requires the username to exist; set ASCNET_VERIFY_SDK_PASSWORD=1 to compare passwords.
+        private static readonly bool VerifySdkPassword =
+            Environment.GetEnvironmentVariable("ASCNET_VERIFY_SDK_PASSWORD") == "1";
         private const int SteamLoginType = 23;
 
         public static void Register(WebApplication app)
@@ -21,8 +26,22 @@ namespace AscNet.SDKServer.Controllers
             // CN form data is read asynchronously once; existing EN/TW handlers retain their contract.
             app.Use(async (ctx, next) =>
             {
-                if (ctx.Request.Path.StartsWithSegments("/sdkcom") && ctx.Request.HasFormContentType)
-                    await ctx.Request.ReadFormAsync(ctx.RequestAborted);
+                if (ctx.Request.Path.StartsWithSegments("/sdkcom"))
+                {
+                    if (ctx.Request.HasFormContentType)
+                    {
+                        await ctx.Request.ReadFormAsync(ctx.RequestAborted);
+                    }
+                    else
+                    {
+                        // CN clients post JSON; buffer it here because Kestrel forbids synchronous stream reads.
+                        ctx.Request.EnableBuffering();
+                        using System.IO.StreamReader reader = new(
+                            ctx.Request.Body, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+                        ctx.Items[JsonBodyItemKey] = await reader.ReadToEndAsync(ctx.RequestAborted);
+                        ctx.Request.Body.Position = 0;
+                    }
+                }
                 await next(ctx);
             });
             app.MapMethods("/sdkcom/v2/login/accLogin.lg", ["GET", "POST"], HandleAccountLogin);
@@ -31,12 +50,17 @@ namespace AscNet.SDKServer.Controllers
             app.MapMethods("/sdkcom/v2/login/third/pc/mark.lg", ["GET", "POST"], HandleThirdLoginMark);
             app.MapMethods("/sdkcom/v2/login/third/pc/browser.lg", ["GET", "POST"], HandleThirdLoginBrowser);
             app.MapMethods("/sdkcom/v2/login/auto.lg", ["GET", "POST"], HandleAutoLogin);
+            // CN 4.8 also retries with a phone token; the same credential resolution applies.
+            app.MapMethods("/sdkcom/v2/login/phoneToken.lg", ["GET", "POST"], HandleAutoLogin);
             app.MapMethods("/sdkcom/v2/login/real-name/login.lg", ["GET", "POST"], HandleLogin);
             app.MapMethods("/sdkcom/v2/login/preambleCode.lg", ["GET", "POST"], HandleLogin);
             app.MapMethods("/sdkcom/v2/auth/getToken.lg", ["GET", "POST"], HandleAccessToken);
             app.MapMethods("/sdkcom/v2/user/oauth/code/generate.lg", ["GET", "POST"], HandleOauthCode);
             app.MapMethods("/sdkcom/v2/sys/europe/config.lg", ["GET", "POST"], HandleSystemConfig);
             app.MapMethods("/sdkcom/v2/sys/conf.lg", ["GET", "POST"], HandleSystemConfig);
+            // CN/EN clients also probe /sdkcom/v2/config/config.lg for the same SDK endpoint block; without a route
+            // it answers 404 and the login dialog stays spinning, so serve the identical config payload.
+            app.MapMethods("/sdkcom/v2/config/config.lg", ["GET", "POST"], HandleSystemConfig);
             app.MapGet("/sdkcom/v2/sys/player-config.json", HandlePlayerConfig);
             app.MapMethods("/sdkcom/v2/user/game/role.lg", ["GET", "POST"], HandleOk);
             app.MapMethods("/sdkcom/v2/heartbeat/tokenCheck.lg", ["GET", "POST"], HandleOk);
@@ -201,24 +225,44 @@ namespace AscNet.SDKServer.Controllers
             string googlePcAuthResultUrl = $"{origin}/sdkcom/v2/local/google-pc-auth-result";
             string emailSystemUrl = $"{origin}/sdkcom/v2/local/email-system";
             string bizsirenUrl = $"{origin}/sdkcom/v2/local/bizsiren";
-            string clientUrl = JsonConvert.SerializeObject(new Dictionary<string, object>
+            Dictionary<string, object> clientUrlConfig = new()
             {
                 ["pcGeetestUrl"] = pcGeetestUrl,
                 ["accCenterUrl"] = accCenterUrl,
                 ["pcThirdLoginUrl"] = pcThirdLoginUrl,
                 ["kefu"] = customerServiceUrl,
                 ["kefuServ"] = customerServiceUrl,
-                ["sobot"] = 1,
+                ["sobot"] = cn ? sobotRedDotUrl : 1,
                 ["sobotRedDotUrl"] = sobotRedDotUrl,
                 ["googlePcAuthResultUrl"] = googlePcAuthResultUrl,
                 ["emailSystemUrl"] = emailSystemUrl,
                 ["bizsiren"] = bizsirenUrl
-            });
+            };
+            // The CN 4.8 SDK decodes clientUrl and clientSwitch as JSON objects; the EN-family
+            // clients keep the historical string/integer shapes. Only the wire shape follows the
+            // client parser, every value still comes from this server's own configuration.
+            object clientUrl = cn ? clientUrlConfig : JsonConvert.SerializeObject(clientUrlConfig);
+            object clientSwitch = cn
+                ? new Dictionary<string, object>
+                {
+                    ["td"] = true,
+                    ["PayEventFixedForPCSteam"] = true,
+                    ["webAccelerated"] = true,
+                    ["sobot"] = true,
+                    ["marketAppsFlyer"] = true,
+                    ["kefu"] = false,
+                    ["marketFirebase"] = true,
+                    ["marketFacebook"] = true,
+                    ["didGt"] = false,
+                    ["clientFocus"] = true,
+                    ["useGoogleSDKForWin"] = false
+                }
+                : 1;
 
             return new Dictionary<string, object>
             {
                 ["link"] = new[] { new { url = playerConfigUrl, weight = 1 } },
-                ["clientSwitch"] = 1,
+                ["clientSwitch"] = clientSwitch,
                 ["ageCheckBox"] = 0,
                 ["regionMinAge"] = 0,
                 ["googlePcConsumeIntervalSec"] = 60,
@@ -234,6 +278,11 @@ namespace AscNet.SDKServer.Controllers
                 ["clientUrl"] = clientUrl,
                 ["pcThirdLoginUrl"] = pcThirdLoginUrl,
                 ["thirdLogin"] = cn ? CnThirdLoginPolicy() : 1,
+                // AscNet compatibility metadata, not a recovered retail value: the CN Android SDK reads
+                // data.pwdLife without a null check when it decides whether a cached auto-token is still
+                // usable (KRLoginManager.availableOrNot), so the field must always be present. The value
+                // matches the local CN SDK config already shipped for the PC path (AscNet.Patch/krsdk/assets/conf.json).
+                ["pwdLife"] = CnSdkPasswordLifeHint,
                 ["heartFreq"] = 60,
                 ["kefuInterval"] = 60,
                 ["kefu"] = customerServiceUrl,
@@ -333,6 +382,10 @@ namespace AscNet.SDKServer.Controllers
         private const int LocalSdkExpiryHintSeconds = 30 * 24 * 60 * 60;
         // Maintainer-authorized AscNet SDK compatibility value, not a verified account age.
         private const int CnSdkCompatibilityAge = 21;
+        // AscNet compatibility metadata, not a verified password lifetime: same value the local CN SDK
+        // config already ships (AscNet.Patch/krsdk/assets/conf.json). The CN Android client parses it as
+        // "<n>d|h|m" and crashes on a missing field, so it is served unconditionally.
+        private const string CnSdkPasswordLifeHint = "30d";
 
         private static object CnThirdLoginPolicy() => new Dictionary<string, object>
         {
@@ -359,12 +412,17 @@ namespace AscNet.SDKServer.Controllers
 
         private static IResult HandleAccountLogin(HttpContext ctx)
         {
-            if (!IsCnRequest(ctx))
+            bool cn = IsCnRequest(ctx);
+            string? username = RequestValue(ctx, "loginName", "account", "userName", "username", "phone", "email");
+            string? password = RequestValue(ctx, "password", "passwd", "pwd");
+            if (!cn || string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
+            {
+                // Key names only: credential values never reach the log.
+                SDKServer.log.Warn(
+                    $"accLogin rejected: cn={cn} pkg={RequestValue(ctx, "pkg") ?? "<none>"} " +
+                    $"ctype={ctx.Request.ContentType ?? "<none>"} keys=[{DescribeRequestKeys(ctx)}]");
                 return InvalidCredentials();
-            string? username = RequestValue(ctx, "loginName");
-            string? password = RequestValue(ctx, "password");
-            if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
-                return InvalidCredentials();
+            }
             Account? account = Account.FromUsername(username);
             if (account is null)
             {
@@ -373,15 +431,34 @@ namespace AscNet.SDKServer.Controllers
                     // Persist the submitted SDK credential without assuming a client password transform.
                     account = Account.Create(username, password);
                 }
-                catch (ArgumentException)
+                catch (ArgumentException exception)
                 {
+                    SDKServer.log.Warn($"accLogin create failed for '{username}': {exception.Message}");
                     // Another registration may have completed after the initial lookup.
                     account = Account.FromUsername(username);
                 }
             }
-            if (account is null || !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
-                    System.Text.Encoding.UTF8.GetBytes(account.Password), System.Text.Encoding.UTF8.GetBytes(password)))
+            if (account is null)
+            {
+                SDKServer.log.Warn($"accLogin credential mismatch for '{username}': account missing");
                 return InvalidCredentials();
+            }
+            if (VerifySdkPassword && !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                    System.Text.Encoding.UTF8.GetBytes(account.Password), System.Text.Encoding.UTF8.GetBytes(password)))
+            {
+                SDKServer.log.Warn(
+                    $"accLogin credential mismatch for '{username}': " +
+                    $"submittedLen={password.Length} storedLen={account.Password.Length}");
+                return InvalidCredentials();
+            }
+            if (!VerifySdkPassword)
+            {
+                // AscNet policy: the SDK transforms this password field (an 8-char submission never matched the 12-char
+                // value stored on first use), so comparing it can only lock a re-used local account out. Local SDK
+                // login therefore issues the token for an existing username without verifying the password. Set
+                // ASCNET_VERIFY_SDK_PASSWORD=1 to restore the strict comparison.
+                SDKServer.log.Info($"accLogin accepted '{username}' without password verification (local SDK policy)");
+            }
             return CnLoginResponse(ctx, account);
         }
 
@@ -389,16 +466,56 @@ namespace AscNet.SDKServer.Controllers
         {
             if (!IsCnRequest(ctx))
                 return HandleLogin(ctx);
-            string? autoToken = RequestValue(ctx, "autoToken", "token");
+            string? autoToken = RequestValue(ctx, "autoToken", "phoneToken", "token", "accessToken");
             if (string.IsNullOrEmpty(autoToken))
-                return InvalidCredentials();
+                return AutoLoginFallback(ctx, "no token in request", null);
             string? accountToken = CnAutoTokenAccessToken(autoToken);
             if (accountToken is null)
-                return InvalidCredentials();
+                return AutoLoginFallback(ctx, "token shape is not AscNet's 0.<token>.<expiry>", autoToken);
             Account? account = Account.FromToken(accountToken);
             if (account is null)
-                return InvalidCredentials();
+                return AutoLoginFallback(ctx, "token is not issued by this server", accountToken);
             return CnLoginResponse(ctx, account);
+        }
+
+        // A client that still holds a retail (or otherwise foreign) auto token would otherwise get
+        // code -1 and sit on a timed-out login dialog. AscNet policy: use the configured fallback
+        // account, else bind the foreign token to a stable local account on first use.
+        private static IResult AutoLoginFallback(HttpContext ctx, string reason, string? rawToken)
+        {
+            Account? account = AccountController.GateFallbackAccount() ?? TokenBoundAccount(rawToken);
+            if (account is null)
+            {
+                SDKServer.log.Warn($"CN auto login rejected: {reason}; no fallback account available.");
+                return InvalidCredentials();
+            }
+
+            SDKServer.log.Info($"CN auto login mapped to local account '{account.Username}': {reason}.");
+            return CnLoginResponse(ctx, account);
+        }
+
+        // Mirrors accLogin.lg's create-on-first-use behavior: one account per foreign token, keyed by
+        // its SHA-256 prefix so the token itself is neither stored as a username nor logged.
+        private static Account? TokenBoundAccount(string? rawToken)
+        {
+            if (string.IsNullOrEmpty(rawToken))
+                return null;
+            string key = Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(rawToken)))[..16]
+                .ToLowerInvariant();
+            string username = $"auto_{key}";
+            Account? account = Account.FromUsername(username);
+            if (account is not null)
+                return account;
+            try
+            {
+                return Account.Create(username, key);
+            }
+            catch (ArgumentException)
+            {
+                // Another request may have registered the same token concurrently.
+                return Account.FromUsername(username);
+            }
         }
 
         private static string? CnAutoTokenAccessToken(string token)
@@ -440,21 +557,79 @@ namespace AscNet.SDKServer.Controllers
                     return queryValue;
             }
 
-            if (!ctx.Request.HasFormContentType)
-                return null;
-
-            IFormCollection form = ctx.Request.ReadFormAsync().GetAwaiter().GetResult();
-            foreach (string key in keys)
+            if (ctx.Request.HasFormContentType)
             {
-                if (form.TryGetValue(key, out var values))
+                IFormCollection form = ctx.Request.ReadFormAsync().GetAwaiter().GetResult();
+                foreach (string key in keys)
                 {
-                    string? value = values.FirstOrDefault();
-                    if (!string.IsNullOrEmpty(value))
-                        return value;
+                    if (form.TryGetValue(key, out var values))
+                    {
+                        string? value = values.FirstOrDefault();
+                        if (!string.IsNullOrEmpty(value))
+                            return value;
+                    }
                 }
+
+                return null;
             }
 
+            return JsonRequestValue(ctx, keys);
+        }
+
+        // CN clients post JSON bodies to the .lg endpoints (accLogin.lg and friends); read their top-level keys here,
+        // otherwise accLogin.lg sees no credential and answers "Invalid credentials".
+        private static string? JsonRequestValue(HttpContext ctx, string[] keys)
+        {
+            using System.Text.Json.JsonDocument? document = JsonBodyDocument(ctx);
+            if (document is null)
+                return null;
+            foreach (System.Text.Json.JsonProperty property in document.RootElement.EnumerateObject())
+            {
+                if (!keys.Any(key => string.Equals(key, property.Name, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                string? value = property.Value.ValueKind switch
+                {
+                    System.Text.Json.JsonValueKind.String => property.Value.GetString(),
+                    System.Text.Json.JsonValueKind.Number => property.Value.GetRawText(),
+                    System.Text.Json.JsonValueKind.True => "true",
+                    System.Text.Json.JsonValueKind.False => "false",
+                    _ => null
+                };
+                if (!string.IsNullOrEmpty(value))
+                    return value;
+            }
             return null;
+        }
+
+        private static System.Text.Json.JsonDocument? JsonBodyDocument(HttpContext ctx)
+        {
+            if (ctx.Items[JsonBodyItemKey] is not string body || string.IsNullOrWhiteSpace(body))
+                return null;
+            try
+            {
+                System.Text.Json.JsonDocument document = System.Text.Json.JsonDocument.Parse(body);
+                if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+                {
+                    document.Dispose();
+                    return null;
+                }
+                return document;
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                return null;
+            }
+        }
+
+        // Diagnostic helper: request key names only, so credential values never reach the log.
+        private static string DescribeRequestKeys(HttpContext ctx)
+        {
+            if (ctx.Request.HasFormContentType)
+                return string.Join(",", ctx.Request.ReadFormAsync().GetAwaiter().GetResult().Keys);
+            using System.Text.Json.JsonDocument? document = JsonBodyDocument(ctx);
+            return document is null
+                ? ""
+                : string.Join(",", document.RootElement.EnumerateObject().Select(property => property.Name));
         }
 
         private static int? RequestIntValue(HttpContext ctx, params string[] keys)

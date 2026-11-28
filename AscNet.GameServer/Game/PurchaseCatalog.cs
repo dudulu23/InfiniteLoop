@@ -85,6 +85,17 @@ public sealed class PurchaseCatalog
         return catalog;
     }
 
+    /// <summary>Adds server-generated packages (currently the coating release tab) to the loaded catalog.</summary>
+    public void AddGenerated(IEnumerable<JObject> generated)
+    {
+        foreach (JObject entry in generated)
+        {
+            uint id = entry.Value<uint>("Id");
+            if (id == 0 || id > int.MaxValue || !entries.TryAdd(id, entry))
+                throw new InvalidDataException($"Generated purchase {id} is invalid or duplicates a catalog entry.");
+        }
+    }
+
     /// <summary>Whether a package is listed/purchasable for a client region (null = EN, the shared tables).</summary>
     public bool IsVisible(uint id, string? region) => entries.TryGetValue(id, out JObject? entry) && IsVisible(entry, region);
 

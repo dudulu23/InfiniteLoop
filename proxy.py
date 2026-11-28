@@ -1,4 +1,5 @@
 import os
+import re
 from urllib.parse import urlparse, urlunparse
 from mitmproxy import http
 from mitmproxy import ctx
@@ -45,6 +46,17 @@ def _flow_log_path():
     return os.environ.get("ASCNET_PROXY_LOG")
 
 
+def _cdn_mirror():
+    """Optional resource mirror (cdn_mirror.py) the client should download from.
+
+    The value is the CDN base the client appends "/client/..." to, i.e. the same shape
+    as the config.tab PrimaryCdns row: http://<mirror host>:8090/prod. Unset keeps the
+    CDN list Kuro ships.
+    """
+    mirror = os.environ.get("ASCNET_CDN_MIRROR", "").strip()
+    return mirror.rstrip("/") if mirror else None
+
+
 def _diagnostic_url(url):
     parsed = urlparse(url)
     return urlunparse(parsed._replace(
@@ -66,9 +78,24 @@ def _log_flow(prefix, flow):
 REGION_CDN_PREFIXES = ("prod-encdn-", "prod-twcdn-", "prod-krcdn-", "prod-jpcdn-")
 # Regions whose config.tab passes through to the real CDN (local AscNet only reproduces EN's).
 AUTHORITATIVE_CONFIG_PREFIXES = ("prod-twcdn-", "prod-krcdn-", "prod-jpcdn-")
+
+# Fallback only: the config.tab request path carries the installed client build, and
+# _request_application_version() pins ApplicationVersion to it. The retail CDN raises that value on
+# every release, so a CDN bump must not reach a client that is one build behind.
+ASCNET_APPLICATION_VERSION = "4.9.0"
 # CN (com.kurogame.haru.kuro) uses its own CDN hosts and also passes through; its gates map to the isolated Login-cn route.
-CN_CONFIG_HOSTS = {"prod-zspns-txcdn.kurogame.com", "prod-zspnsalicdn.kurogame.com", "prod-zspnstxcdn.kurogame.com"}
+CN_CONFIG_HOSTS = {
+    "prod-zspns-txcdn.kurogame.com", "prod-zspnsalicdn.kurogame.com", "prod-zspnstxcdn.kurogame.com",
+    # The CN client also retries these fallback hosts for the same config path; they must be
+    # rewritten too, otherwise the config keeps the retail login URL.
+    "zspnsprod.oss-cn-shenzhen.aliyuncs.com", "zspnsprod.oss-accelerate.aliyuncs.com",
+    "zspnsdlprod.kurogame.com", "zspnsprod.kurogame.com",
+}
 CN_GATE_PATH = "/api/Login/Login-cn"
+# CN packages: the PC client (haru.kuro) and the Android client (haru.hero) share the CN rows and gate.
+CN_PACKAGES = ("com.kurogame.haru.kuro", "com.kurogame.haru.hero")
+# config.tab path suffixes, one per client platform segment (PC/Steam vs Android).
+CONFIG_TAB_SUFFIXES = ("/standalone/config.tab", "/android/config.tab")
 # KRSDKConfig.json KR_Host / KR_HostStandby / KR_SDKAPI_URL of the CN client (same set as lucia's cn_sdk_routing tests).
 CN_SDK_HOSTS = {"sdkapi.kurogame.com", "sdkapi2.kurogame.com", "sdkapi3.kurogame.com", "sdkapi.kurogame.xyz"}
 
@@ -117,6 +144,12 @@ def _is_wildcard_ascnet_request(flow):
     return _is_local_wildcard_host(flow.request.pretty_host) and path.startswith(("/api/", "/prod/", "/sdkcom/"))
 
 
+def _is_config_tab_path(path):
+    # The client picks this segment itself (XLaunchUpdatePlatform._GetPlatformPath): PC/Steam builds ask for
+    # /standalone/config.tab, Android builds for /android/config.tab. Both carry the same rows.
+    return path.startswith("/prod/client/config/") and path.endswith(CONFIG_TAB_SUFFIXES)
+
+
 def _is_config_tab_request(flow, prefixes):
     # The client bootstraps from hard-coded PrimaryCdns on *.pgr-game.com (prod-<region>cdn-ak) and falls back to
     # *.kurogame.net; both must reach the local rewrite or the real login server wins.
@@ -125,8 +158,7 @@ def _is_config_tab_request(flow, prefixes):
     return (
         host.startswith(prefixes)
         and host.endswith((".kurogame.net", ".pgr-game.com"))
-        and path.startswith("/prod/client/config/")
-        and path.endswith("/standalone/config.tab")
+        and _is_config_tab_path(path)
     )
 
 
@@ -134,9 +166,8 @@ def _is_cn_config_request(flow):
     path = flow.request.path.split("?", 1)[0]
     return (
         flow.request.pretty_host in CN_CONFIG_HOSTS
-        and path.startswith("/prod/client/config/")
-        and "/com.kurogame.haru.kuro/" in path
-        and path.endswith("/standalone/config.tab")
+        and _is_config_tab_path(path)
+        and any(f"/{package}/" in path for package in CN_PACKAGES)
     )
 
 
@@ -176,7 +207,20 @@ def _rewrite_login_url(value, target_origin, login_path=None):
     return "|".join(entries)
 
 
-def _rewrite_config_body(body, target_origin, login_path=None):
+def _request_application_version(flow):
+    """Pin ApplicationVersion to the build the client itself requested.
+
+    The path is /prod/client/config/<cdnKey>/<package>/<version>/standalone/config.tab, so the client
+    already tells us which build it is. Deriving it here means a client update needs no edit, and a
+    CDN bump cannot leave the client comparing its build against a newer one.
+    """
+    match = re.search(r"/client/config/[^/]+/[^/]+/([^/]+)/", flow.request.path or "")
+    if match and re.fullmatch(r"\d+(?:\.\d+)+", match.group(1)):
+        return match.group(1)
+    return ASCNET_APPLICATION_VERSION
+
+
+def _rewrite_config_body(body, target_origin, login_path=None, application_version=None, cdn_mirror=None):
     lines = body.split("\n")
     out = []
     for line in lines:
@@ -185,6 +229,17 @@ def _rewrite_config_body(body, target_origin, login_path=None):
             # A CRLF-terminated final column keeps its terminator outside the rewritten value.
             ending = "\r" if cols[2].endswith("\r") else ""
             cols[2] = _rewrite_login_url(cols[2].rstrip("\r"), target_origin, login_path) + ending
+        elif len(cols) >= 3 and cdn_mirror and cols[0] in {"PrimaryCdns", "SecondaryCdns"}:
+            # Resource downloads should come from the local mirror (cdn_mirror.py) so a
+            # build stays installable after Kuro removes it from the CDN.
+            ending = "\r" if cols[2].endswith("\r") else ""
+            cols[2] = cdn_mirror + ending
+        elif len(cols) >= 3 and cols[0] == "ApplicationVersion":
+            # The retail CDN bumps ApplicationVersion ahead of the installed build; the client
+            # compares against this value and refuses to launch when it differs. Pin it to the
+            # build the client asked for (see _request_application_version).
+            ending = "\r" if cols[2].endswith("\r") else ""
+            cols[2] = (application_version or ASCNET_APPLICATION_VERSION) + ending
         out.append("\t".join(cols))
     return "\n".join(out)
 
@@ -233,7 +288,8 @@ def request(flow: http.HTTPFlow) -> None:
         _log_flow("PASS", flow)
         return
 
-    if not (_is_ascnet_host(flow.request.pretty_host) or _is_cn_sdk_request(flow) or _is_pgr_game_popup_notice_request(flow)
+    if not (_is_ascnet_host(flow.request.pretty_host) or _is_cn_sdk_request(flow)
+            or _is_pgr_game_popup_notice_request(flow)
             or _is_config_tab_request(flow, REGION_CDN_PREFIXES)
             or _is_ascnet_gate_request(flow) or _is_wildcard_ascnet_request(flow)):
         return
@@ -264,7 +320,13 @@ def response(flow: http.HTTPFlow) -> None:
         return
 
     text = body.decode("utf-8", errors="replace")
-    rewritten = _rewrite_config_body(text, _ascnet_origin(), CN_GATE_PATH if _is_cn_config_request(flow) else None)
+    rewritten = _rewrite_config_body(
+        text,
+        _ascnet_origin(),
+        CN_GATE_PATH if _is_cn_config_request(flow) else None,
+        _request_application_version(flow),
+        _cdn_mirror(),
+    )
     if rewritten != text:
         flow.response.content = rewritten.encode("utf-8")
         _log_flow("CONFIG-REWRITE", flow)

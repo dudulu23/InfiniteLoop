@@ -213,7 +213,7 @@ namespace AscNet.SDKServer.Controllers
             return host;
         }
 
-        private static Account? GateFallbackAccount()
+        internal static Account? GateFallbackAccount()
         {
             string? fallbackUsername = Environment.GetEnvironmentVariable(GateFallbackUsernameEnv);
             if (string.IsNullOrWhiteSpace(fallbackUsername))

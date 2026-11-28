@@ -192,8 +192,10 @@ namespace AscNet.GameServer.Handlers
                 return false;
 
             Data data = Runtime.Value;
-            int actionPointCost = data.StageData.RequireActionPoint ?? 0;
-            if (actionPointCost <= 0 || count > int.MaxValue / actionPointCost)
+            // AscNet policy: Auto Battle charges the mode's own per-clear cost (RepeatChallengeStage.ActionPoint),
+            // not the stage-wide Stage.RequireActionPoint, and a 0 row means no Serum is spent.
+            int actionPointCost = data.Stage.ActionPoint;
+            if (actionPointCost < 0 || (actionPointCost > 0 && count > int.MaxValue / actionPointCost))
                 return false;
             int totalCost = actionPointCost * count;
             long actionPoints = session.inventory.Items.FirstOrDefault(item => item.Id == Inventory.ActionPoint)?.Count ?? 0;
@@ -209,7 +211,8 @@ namespace AscNet.GameServer.Handlers
             try
             {
                 application = RewardHandler.ApplyRewards(all, session);
-                application.ItemData.ItemDataList.Add(session.inventory.Do(Inventory.ActionPoint, -totalCost));
+                if (totalCost > 0)
+                    application.ItemData.ItemDataList.Add(session.inventory.Do(Inventory.ActionPoint, -totalCost));
                 if (RecordStageClear(session.player, (uint)data.Stage.Id, count))
                     session.player.SaveChecked();
                 session.inventory.Save();

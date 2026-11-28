@@ -119,9 +119,22 @@ internal partial class Program
                 AssertEqual(account.Uid, resumedAgain["data"]!.Value<long>("id"), "original token remains reusable");
                 JObject oldWrapper = await Post("/sdkcom/v2/login/auto.lg", new() { ["token"] = $"0.{account.Token}.1" });
                 AssertEqual(account.Uid, oldWrapper["data"]!.Value<long>("id"), "SDK wrapper timestamp does not expire account token");
+                JObject phoneToken = await Post("/sdkcom/v2/login/phoneToken.lg", new() { ["phoneToken"] = $"0.{account.Token}.1" });
+                AssertEqual(account.Uid, phoneToken["data"]!.Value<long>("id"), "CN phone token login resolves the same account");
             }
             AssertEqual(-1, (await Post("/sdkcom/v2/login/accLogin.lg", new() { ["loginName"] = "", ["password"] = "" })).Value<int>("code"), "empty credentials rejected");
-            AssertEqual(-1, (await Post("/sdkcom/v2/login/auto.lg", new() { ["token"] = "unknown" })).Value<int>("code"), "unknown token rejected");
+            // AscNet policy: a token this server never issued is bound to one derived local account
+            // instead of failing, so a client that still holds a retail auto token can finish login.
+            JObject unknownToken = await Post("/sdkcom/v2/login/auto.lg", new() { ["token"] = "unknown" });
+            AssertEqual(0, unknownToken.Value<int>("code"), "unknown CN auto token binds a local account");
+            long boundUid = unknownToken["data"]!.Value<long>("id");
+            Account bound = Account.FromUID(boundUid)
+                ?? throw new InvalidDataException("Unknown CN auto token did not persist an account.");
+            accounts.Add(bound);
+            AssertEqual(true, bound.Username.StartsWith("auto_", StringComparison.Ordinal), "bound account name is token-derived");
+            JObject unknownAgain = await Post("/sdkcom/v2/login/auto.lg", new() { ["token"] = "unknown" });
+            AssertEqual(boundUid, unknownAgain["data"]!.Value<long>("id"), "same foreign token keeps one account");
+            AssertEqual(-1, (await Post("/sdkcom/v2/login/auto.lg", new() { ["token"] = "" })).Value<int>("code"), "empty auto token rejected");
             Environment.SetEnvironmentVariable("ASCNET_GATE_FALLBACK_USERNAME", accounts[0].Username);
             JObject gate = JObject.Parse(await client.GetStringAsync("/api/Login/Login-cn?loginType=0&userId=0&token=unknown"));
             AssertEqual(13, gate.Value<int>("code"), "CN never maps unknown token to Steam fallback");

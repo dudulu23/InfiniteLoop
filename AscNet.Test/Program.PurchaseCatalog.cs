@@ -95,15 +95,15 @@ internal static partial class Program
         JArray first = List(5, 8, 5);
         AssertEqual(first.Count, first.Select(row => row.Value<int>("Id")).Distinct().Count(), "wire list IDs are unique");
         AssertEqual(true, first.All(row => row.Value<int>("UiType") is 5 or 8), "wire list respects requested tabs");
-        foreach (uint id in new uint[] { 10007, 2059, 2074 })
+        foreach (uint id in new uint[] { 10007, 2059, 6004607 })
             AssertEqual(0L, first.Single(row => row.Value<uint>("Id") == id).Value<long>("TimeToInvalid"),
                 "local catalog has no inherited retail sales deadline");
         AssertEqual(0, Buy(10007, 5).Code, "previously expired seven-day package can be purchased");
         AssertEqual(0, Buy(2059, 5).Code, "second previously expired package can be purchased");
-        AssertEqual(0, Buy(2074, 8).Code, "discounted coating item can be purchased");
-        AssertEqual(1820L, inventory.Items.Single(item => item.Id == Inventory.HongKa).Count,
-            "debits equal displayed 24 + 128 + discounted 28");
-        AssertEqual(20053005, Buy(2074, 8).Code, "purchase limit remains enforced");
+        AssertEqual(0, Buy(6004607, 8).Code, "generated coating package can be purchased");
+        AssertEqual(1608L, inventory.Items.Single(item => item.Id == Inventory.HongKa).Count,
+            "debits equal displayed 24 + 128 + 240");
+        AssertEqual(20053005, Buy(6004607, 8).Code, "purchase limit remains enforced");
         AssertEqual(7L, player.PurchaseDailyPasses[10007].EndDay - player.PurchaseDailyPasses[10007].StartDay,
             "removing sales deadline does not remove sign-in entitlement duration");
         foreach (uint id in new uint[] { 2062, 2068 })
@@ -113,7 +113,7 @@ internal static partial class Program
                 - (DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 25200) / 86400,
                 "configured ten-day term survives unlimited sales window");
         }
-        AssertEqual(1722L, inventory.Items.Single(item => item.Id == Inventory.HongKa).Count,
+        AssertEqual(1510L, inventory.Items.Single(item => item.Id == Inventory.HongKa).Count,
             "daily-mail-only packs charge their configured 68 and 30");
         JToken firstBonus = List(3).Single(row => row.Value<uint>("Id") == 101)["FirstRewardGoods"]!;
         AssertEqual(true, firstBonus.Type == JTokenType.Object, "unconsumed first-purchase bonus is advertised");

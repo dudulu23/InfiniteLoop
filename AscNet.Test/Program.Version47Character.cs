@@ -221,6 +221,7 @@ internal partial class Program
     {
         var characters = TableReaderV2.Parse<CharacterTable>();
         var rows = TableReaderV2.Parse<CharacterObsTriggerMagicTable>();
+        var transforms = TableReaderV2.Parse<CharacterObsTransformTable>();
         var careers = TableReaderV2.Parse<CharacterCareerTable>().ToDictionary(row => row.Name, row => row.Type);
         var observerRow = characters.First(row => row.Career == careers["Observer"]);
         Type fightModule = RequiredAscNetGameServerType("AscNet.GameServer.Handlers.FightModule");
@@ -236,6 +237,14 @@ internal partial class Program
         var trial = ((CharacterData Character, List<EquipData> Equips))buildRobot.Invoke(null, [robot])!;
         CharacterData Character(int id) => roster.Characters.FirstOrDefault(row => row.Id == (uint)id)
             ?? roster.AddCharacter((uint)id, 1).Character;
+        // The observation career a deployed partner actually produces comes from the authoritative transform table, not
+        // from a 4.7-era literal: 4.9.1 re-authored the pairs (for example ice Support/Marksman now activate career 8).
+        int ObservedCareer(uint characterId)
+        {
+            CharacterTable partnerRow = characters.Single(row => row.Id == characterId);
+            return transforms.Single(row => row.SourceCareer == partnerRow.Career && row.SourceElement == partnerRow.Element)
+                .TransformCareer;
+        }
         string Signature(IEnumerable<KeyValuePair<int, int>> magic) =>
             string.Join(",", magic.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value}"));
         Dictionary<int, int> Actual(CharacterData subject, params CharacterData[] team) =>
@@ -264,20 +273,22 @@ internal partial class Program
             try { AssertEqual(expected, Signature(Actual(subject, team)), $"Observer career {career} is skill-order independent"); }
             finally { subject.SkillList.Reverse(); }
         }
-        // These are the three compositions executed against the authoritative EN XTeam selector.
+        // These are the three compositions executed against the authoritative EN XTeam selector. The 4.9.1 tables
+        // re-authored CharacterObsTriggerMagic: career 2 (Tank) now only carries element-4 rows, so the 4.7
+        // ice-Tank literal no longer exists in any authored row.
         AssertEqual("123001:1,123006:1,123027:1", Signature(Expected(observer, 5, 3)), "Owned full skills include both authored ice Amplifier effect rows");
-        AssertEqual("100086:1,123001:1,123005:1", Signature(Expected(observer, 2, 3)), "Owned full skills include both authored ice Tank effect rows");
+        AssertEqual("100086:1,123002:1,123005:1", Signature(Expected(observer, 2, 4)), "Owned full skills include both authored career-2 Tank effect rows");
         AssertEqual("123000:1,123005:1,200450:1", Signature(Expected(observer, 8, 2)), "Owned full skills include both authored fire Breaker effect rows");
         CharacterData tank = Character(1121003), support = Character(1211002), fireSupport = Character(1031004);
         CharacterData nihilTank = Character(1061003), fusion = Character(1421003);
         CharacterData attacker = Character(1021006);
         foreach (CharacterData subject in new[] { observer, trial.Character })
         {
-            Check(subject, 5, tank, attacker);
-            Check(subject, 2, support, attacker);
-            Check(subject, 8, fireSupport, attacker);
-            Check(subject, 9, nihilTank, attacker);
-            Check(subject, 8, fusion, attacker);
+            Check(subject, ObservedCareer(tank.Id), tank, attacker);
+            Check(subject, ObservedCareer(support.Id), support, attacker);
+            Check(subject, ObservedCareer(fireSupport.Id), fireSupport, attacker);
+            Check(subject, ObservedCareer(nihilTank.Id), nihilTank, attacker);
+            Check(subject, ObservedCareer(fusion.Id), fusion, attacker);
             CharacterData physicalSupport = Character(characters.First(row => row.Element == 1 && row.Career == 3).Id);
             AssertEqual("", Signature(Actual(subject, subject, tank, physicalSupport)),
                 "A second configured career blocks Observation even when physical");
@@ -315,8 +326,9 @@ internal partial class Program
         }
         int packetId = 12_710;
         foreach (var composition in new[] {
-            (Partner: tank, Career: 5), (Partner: support, Career: 2), (Partner: fireSupport, Career: 8),
-            (Partner: nihilTank, Career: 9), (Partner: fusion, Career: 8)
+            (Partner: tank, Career: ObservedCareer(tank.Id)), (Partner: support, Career: ObservedCareer(support.Id)),
+            (Partner: fireSupport, Career: ObservedCareer(fireSupport.Id)),
+            (Partner: nihilTank, Career: ObservedCareer(nihilTank.Id)), (Partner: fusion, Career: ObservedCareer(fusion.Id))
         })
         {
             foreach (bool useTrial in new[] { false, true })
@@ -359,7 +371,7 @@ internal partial class Program
             var response = ReadResponsePayload<PreFightResponse>(harness, packetId, nameof(PreFightResponse), "Observer unowned requested support");
             AssertPreFightDeployedCharacterIds(response, roster.Uid, [(long)observer.Id, (long)tank.Id],
                 "Unowned requested Amplifier is not deployed");
-            AssertWire(response, observer, 5, characters.Single(row => row.Id == tank.Id).Element, 0,
+            AssertWire(response, observer, ObservedCareer(tank.Id), characters.Single(row => row.Id == tank.Id).Element, 0,
                 "Unowned requested Amplifier cannot cancel actual deployed observation");
         }
         if (!includeGuild) return;
@@ -388,7 +400,7 @@ internal partial class Program
         foreach (string label in new[] { "GuildBoss intercepted owned PreFight", "GuildBoss cached PreFight" })
         {
             JObject payload = GuildRpc(leader, nameof(PreFightRequest), bossRequest);
-            AssertWirePayload(payload, observer, 5, characters.Single(row => row.Id == tank.Id).Element, 0, label);
+            AssertWirePayload(payload, observer, ObservedCareer(tank.Id), characters.Single(row => row.Id == tank.Id).Element, 0, label);
             long fightId = payload["FightData"]!.Value<long>("FightId");
             if (bossFightId != 0) AssertEqual(bossFightId, fightId, "GuildBoss retry returns the authorized cached fight");
             bossFightId = fightId;

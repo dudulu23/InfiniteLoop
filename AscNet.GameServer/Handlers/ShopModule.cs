@@ -196,7 +196,7 @@ namespace AscNet.GameServer.Handlers
             session.SendResponse(new GetShopInfoResponse
             {
                 Code = 0,
-                ClientShop = BuildClientShop(request.Id, session.player)
+                ClientShop = BuildClientShop(request.Id, session.player, session.character)
             }, packet.Id);
         }
         
@@ -206,7 +206,7 @@ namespace AscNet.GameServer.Handlers
             session.SendResponse(new GetShopInfoResponse
             {
                 Code = 0,
-                ClientShop = BuildClientShop(0, session.player)
+                ClientShop = BuildClientShop(0, session.player, session.character)
             }, packet.Id);
         }
 
@@ -221,7 +221,7 @@ namespace AscNet.GameServer.Handlers
             {
                 int code = ShopInfoCode(session, shopId);
                 if (code == 0)
-                    response.ClientShopList.Add(BuildClientShop(shopId, session.player));
+                    response.ClientShopList.Add(BuildClientShop(shopId, session.player, session.character));
                 // The Memory one-click screen requests the personal guild shop alongside the Material Shop.
                 // The client discards the whole batch on any nonzero code, so a missing membership only omits that shop.
                 else if (shopId == GuildPersonalShopId && code == GuildGetShopHasNotGuild)
@@ -300,7 +300,7 @@ namespace AscNet.GameServer.Handlers
                 Code = 1,
                 IsShowBuyResult = false
             };
-            ClientShopGoods? goods = FindShopGoods(request.ShopId, request.GoodsId);
+            ClientShopGoods? goods = FindShopGoods(request.ShopId, request.GoodsId, session.character);
             if (goods is null)
             {
                 session.SendResponse(response, packet.Id);
@@ -394,12 +394,15 @@ namespace AscNet.GameServer.Handlers
             return ShopCatalog(shopId) is not null ? 0 : 20063227;
         }
 
-        private static ClientShop BuildClientShop(uint shopId, Player player)
+        private static ClientShop BuildClientShop(uint shopId, Player player, Character character)
         {
             if (ShopCatalog(shopId) is { } snapshot)
             {
                 ClientShop shop = MessagePackSerializer.Deserialize<ClientShop>(
                     MessagePackSerializer.Serialize(snapshot));
+                // AscNet policy: coating shops are rolling racks derived from the table and current ownership.
+                if (CoatingShopCatalog.IsCoatingShop(shopId))
+                    shop.GoodsList = CoatingShopCatalog.BuildRack(shopId, character);
                 if (IsTheatre6Shop(shopId))
                     shop.ClosedTime = checked((int)Theatre6ShopWindow(shopId).EndTime);
                 if (ReconcileManualShopRefresh(player, shopId, DateTimeOffset.UtcNow))
@@ -649,8 +652,12 @@ namespace AscNet.GameServer.Handlers
                 && (clock.DayOfMonth.Count == 0 || clock.DayOfMonth.Contains(date.Day));
         }
 
-        private static ClientShopGoods? FindShopGoods(uint shopId, uint goodsId)
+        private static ClientShopGoods? FindShopGoods(uint shopId, uint goodsId, Character? character = null)
         {
+            if (CoatingShopCatalog.IsCoatingShop(shopId))
+                return character is null
+                    ? null
+                    : CoatingShopCatalog.BuildRack(shopId, character).FirstOrDefault(goods => goods.Id == goodsId);
             return ShopCatalog(shopId)?.GoodsList.FirstOrDefault(goods => goods.Id == goodsId);
         }
 

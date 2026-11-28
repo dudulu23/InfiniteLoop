@@ -163,12 +163,21 @@
                 if (Console.IsOutputRedirected)
                 {
                     Console.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}][{logLevel}]{message}");
+                    // Redirected console output is buffered: without an explicit flush a low-traffic server
+                    // (only heartbeats) never writes anything to the bridge log file.
+                    Console.Out.Flush();
                 }
-                else
+                else if (OperatingSystem.IsWindows())
                 {
                     Console.ForegroundColor = LogLevelColor[logLevel];
                     Console.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}][{logLevel}]{message}");
                     Console.ResetColor();
+                }
+                else
+                {
+                    // Console colours are Windows-only: setting ForegroundColor throws PlatformNotSupportedException
+                    // on Android/iOS, which used to abort startup before the server even began to listen.
+                    Console.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}][{logLevel}]{message}");
                 }
             }
         }

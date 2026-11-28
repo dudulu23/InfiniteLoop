@@ -18,8 +18,11 @@ public sealed partial class Guild
     [BsonDictionaryOptions(DictionaryRepresentation.ArrayOfDocuments)]
     public Dictionary<long, long> TouristExpiresAt { get; set; } = [];
 
-    public static bool HasRecruit(long uid, long now) => collection.Find(guild => guild.Active &&
-        guild.Invites.Any(invite => invite.PlayerId == uid && invite.ExpiresAt > now)).Any();
+    public static bool HasRecruit(long uid, long now) => collection.CountDocuments(
+        Builders<Guild>.Filter.Eq(guild => guild.Active, true) &
+        Builders<Guild>.Filter.ElemMatch(guild => guild.Invites,
+            invite => invite.PlayerId == uid && invite.ExpiresAt > now),
+        new CountOptions { Limit = 1 }) > 0;
 }
 
 public sealed class GuildInvite

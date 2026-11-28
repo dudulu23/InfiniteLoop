@@ -15,7 +15,9 @@
 
         private ThreadSafeStreamWriter()
         {
-            _writer = new StreamWriter(_logFilePath, true);
+            // ASCNET_FILE_LOG=1 diagnostics are read while the server is still running, so lines have to reach
+            // the file immediately instead of sitting in the writer's buffer until Dispose.
+            _writer = new StreamWriter(_logFilePath, true) { AutoFlush = true };
         }
 
         public static ThreadSafeStreamWriter Instance

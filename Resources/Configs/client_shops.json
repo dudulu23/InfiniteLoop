@@ -3809,7 +3809,7 @@
   },
   "402": {
     "Id": 402,
-    "Name": "5\u2605Weapon Shop",
+    "Name": "5★Weapon Shop",
     "RefreshTime": 0,
     "ClosedTime": 0,
     "ManualRefreshTimes": 0,
@@ -6065,7 +6065,7 @@
   },
   "403": {
     "Id": 403,
-    "Name": "6\u2605Weapon Shop",
+    "Name": "6★Weapon Shop",
     "RefreshTime": 0,
     "ClosedTime": 0,
     "ManualRefreshTimes": 0,
@@ -8897,7 +8897,7 @@
   },
   "405": {
     "Id": 405,
-    "Name": "5\u2605Memory Shop",
+    "Name": "5★Memory Shop",
     "RefreshTime": 0,
     "ClosedTime": 0,
     "ManualRefreshTimes": 0,
@@ -10902,7 +10902,7 @@
   },
   "406": {
     "Id": 406,
-    "Name": "6\u2605Memory Shop",
+    "Name": "6★Memory Shop",
     "RefreshTime": 0,
     "ClosedTime": 0,
     "ManualRefreshTimes": 0,
@@ -121100,6 +121100,72 @@
       }
     ],
     "ScreenGroupList": [],
+    "ConditionIds": [],
+    "RefreshTips": null
+  },
+  "507": {
+    "Id": 507,
+    "Name": "Coating: 5-Star",
+    "RefreshTime": 0,
+    "ClosedTime": 0,
+    "ManualRefreshTimes": 0,
+    "ManualResetTimesLimit": 0,
+    "RefreshCostId": 0,
+    "RefreshCostCount": 0,
+    "TotalBuyTimes": 0,
+    "BuyTimesLimit": 0,
+    "ShowIds": [
+      3,
+      5
+    ],
+    "GoodsList": [],
+    "ScreenGroupList": [
+      4
+    ],
+    "ConditionIds": [],
+    "RefreshTips": null
+  },
+  "508": {
+    "Id": 508,
+    "Name": "Coating: 6-Star",
+    "RefreshTime": 0,
+    "ClosedTime": 0,
+    "ManualRefreshTimes": 0,
+    "ManualResetTimesLimit": 0,
+    "RefreshCostId": 0,
+    "RefreshCostCount": 0,
+    "TotalBuyTimes": 0,
+    "BuyTimesLimit": 0,
+    "ShowIds": [
+      3,
+      5
+    ],
+    "GoodsList": [],
+    "ScreenGroupList": [
+      4
+    ],
+    "ConditionIds": [],
+    "RefreshTips": null
+  },
+  "509": {
+    "Id": 509,
+    "Name": "Coating: Weapon",
+    "RefreshTime": 0,
+    "ClosedTime": 0,
+    "ManualRefreshTimes": 0,
+    "ManualResetTimesLimit": 0,
+    "RefreshCostId": 0,
+    "RefreshCostCount": 0,
+    "TotalBuyTimes": 0,
+    "BuyTimesLimit": 0,
+    "ShowIds": [
+      3,
+      5
+    ],
+    "GoodsList": [],
+    "ScreenGroupList": [
+      4
+    ],
     "ConditionIds": [],
     "RefreshTips": null
   }

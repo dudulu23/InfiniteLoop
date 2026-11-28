@@ -77,6 +77,15 @@ Regional 4.9 (TW/KR/JP/CN): the CDN key is `XBuildConfig.CDNKey` in each region'
 - Added KRSDK cache repair/seeding helpers for local Steam bridge experiments.
 - Added `launch-pgr-ascnet.sh` as a macOS/CrossOver launch example. Its paths are workstation-specific; adjust them before reuse.
 
+### Android client (no root)
+
+The CN Android package (`com.kurogame.haru.hero`) can be pointed at a local AscNet on a
+non-rooted device: the APK's existing `network_security_config` is repacked to trust user
+CAs, the mitmproxy CA is installed as a user certificate, and traffic is routed through
+either a per-app sing-box tun or a system HTTP proxy (never both). The client's SDK also
+requires `pwdLife` in `/sdkcom/v2/sys/conf.lg`, which AscNet now always serves. Full
+procedure, evidence and limits: [`android-no-root.md`](android-no-root.md).
+
 ### 4.8 data and feature changes
 
 Installed, SHA-verified client tables and Lua are the source for this update. `Resources/table/manifest.json` records per-table provenance and preserves earlier local-policy projections. This update adds no capture-backed runtime data.
@@ -442,6 +451,7 @@ This also covers the earlier broken state where `Gender` may have been written b
 | `Resources/` | Runtime configs, current client tables, data fixtures, notices. |
 | `Mods/` | Launcher-managed Lua/table client mods and authoring instructions. |
 | `proxy.py` | mitmproxy script that routes client HTTP traffic back to local AscNet. |
+| `cdn_mirror.py` | Caching mirror for the client's resource-download CDN (keeps an old build installable; see [android-no-root.md](android-no-root.md)). |
 | `run_steam.py` | Steam/PC bridge runner for AscNet + proxy + optional MongoDB + launch command. |
 | `launch-pgr-ascnet.sh` | macOS/CrossOver launch example for the Steam client. |
 

@@ -59,6 +59,15 @@ internal partial class Program
                     foreach (string row in new[] { "ApplicationVersion\tstring\t4.9.1", "DocumentVersion\tstring\t4.9.1", "LaunchModuleVersion\tstring\t4.9.1" })
                         if (!served491.Contains(row, StringComparison.Ordinal))
                             throw new InvalidDataException($"{region} 4.9.1 config.tab lost row '{row}'.");
+
+                    // The Android client asks for the same file under the "android" platform segment
+                    // (XLaunchUpdatePlatform._GetPlatformPath in the launch Lua); it must be the identical row set.
+                    if (cdnKey is not null)
+                    {
+                        string standaloneTab = await client.GetStringAsync($"/prod/client/config/{cdnKey}/{package}/4.9.0/standalone/config.tab");
+                        string androidTab = await client.GetStringAsync($"/prod/client/config/{cdnKey}/{package}/4.9.0/android/config.tab");
+                        AssertEqual(standaloneTab, androidTab, $"{region} 4.9 android config.tab matches the standalone rows");
+                    }
                 }
 
                 // The region's own notice set is served, not the EN 4.9.0 one.
@@ -71,6 +80,11 @@ internal partial class Program
                     if (body == File.ReadAllText(Path.Combine(noticeRoot, $"{name}.json")))
                         throw new InvalidDataException($"{region} 4.9 {name} fell back to the EN set.");
                 }
+                // The Android platform segment serves the same region notice set.
+                AssertEqual(ExpectedNoticeBody("LoginNotice", region, File.ReadAllText(Path.Combine(regionRoot, "LoginNotice.json"))),
+                    await client.GetStringAsync($"/prod/client/notice/{key}/{package}/4.9.0/android/LoginNotice.json"),
+                    $"{region} 4.9 android LoginNotice served from its region set");
+
                 // CN publishes a PopUpPicNotice; the other regions 404 upstream and keep the empty notice.
                 string popUp = await client.GetStringAsync($"{prefix}PopUpPicNotice.json");
                 AssertEqual(region == "cn" ? File.ReadAllText(Path.Combine(regionRoot, "PopUpPicNotice.json")) : "null", popUp, $"{region} 4.9 PopUpPicNotice");
@@ -90,6 +104,23 @@ internal partial class Program
                             throw new InvalidDataException($"{region} 4.9 {name} jumps to unknown SkipId {entry.Value<string>("JumpAddr")}.");
                 await AssertNoticeHtmlSynced(client, regionRoot, $"{region} 4.9");
             }
+
+            // The CN Android package (com.kurogame.haru.hero) has no curated config.tab rows locally, so it takes the generated
+            // rows: they must keep the CN gate and the CN CDN family, or the client would log in as EN and download from EN.
+            using (HttpResponseMessage heroTab = await client.GetAsync("/prod/client/config/tAWC541FSRl5WHwq/com.kurogame.haru.hero/4.9.1/android/config.tab"))
+            {
+                AssertEqual(HttpStatusCode.OK, heroTab.StatusCode, "CN android 4.9.1 config.tab");
+                string heroBody = await heroTab.Content.ReadAsStringAsync();
+                foreach (string expected in new[] { "/api/Login/Login-cn", "prod-zspns-txcdn.kurogame.com", "ApplicationVersion\tstring\t4.9.1" })
+                    if (!heroBody.Contains(expected, StringComparison.Ordinal))
+                        throw new InvalidDataException($"CN android 4.9.1 config.tab lost '{expected}'.");
+            }
+
+            // 4.9.1 has no notice set of its own and the CN Android package has no set either: the newest published set and
+            // the CN sibling package's set are used, not the version-wide (EN) one.
+            AssertEqual(ExpectedNoticeBody("LoginNotice", "cn", File.ReadAllText(Path.Combine(noticeRoot, "com.kurogame.haru.kuro", "LoginNotice.json"))),
+                await client.GetStringAsync("/prod/client/notice/tAWC541FSRl5WHwq/com.kurogame.haru.hero/4.9.1/android/LoginNotice.json"),
+                "CN android 4.9.1 LoginNotice reuses the CN 4.9.0 set");
         }
         finally
         {

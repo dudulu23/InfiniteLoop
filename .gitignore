@@ -400,3 +400,28 @@ Resources/table.pre-4.7.7/
 # direnv cache and local editor state
 .direnv/
 .vscode/
+
+
+
+# Android signing (local only, back it up)
+AscNet.Android/keystore/
+AscNet.Android/signing.props
+
+# Local CDN certificate bundle (contains a private key and its password)
+AscNet.Android/certs/*.password.txt
+
+# Gradle / Android build outputs
+AscNet.Connector/.gradle/
+AscNet.Connector/**/build/
+AscNet.Connector/**/.cxx/
+local.properties
+
+# Local workstation helpers and release bundles
+client-bridge/
+服务端APK*
+server-ip.txt
+start.bat
+stop.bat
+start-game.ps1
+/$null
+ascnet-report-*/

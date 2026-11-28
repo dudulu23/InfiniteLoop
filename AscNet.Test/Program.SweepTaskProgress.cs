@@ -17,8 +17,8 @@ namespace AscNet.Test
             const long playerId = 88_064;
             RepeatChallengeActivityTable activity = TableReaderV2.Parse<RepeatChallengeActivityTable>().OrderBy(row => row.Id).First();
             int stageId = TableReaderV2.Parse<RepeatChallengeChapterTable>().Single(row => row.Id == activity.NormalChapter).StageId;
-            StageTable stage = TableReaderV2.Parse<StageTable>().Single(row => row.StageId == stageId);
-            int cost = stage.RequireActionPoint!.Value;
+            // Simulated Battlefield Auto Battle charges the mode's own RepeatChallengeStage.ActionPoint per clear.
+            int cost = TableReaderV2.Parse<RepeatChallengeStageTable>().Single(row => row.Id == stageId).ActionPoint;
             Player player = CreateDrawCompatibilityPlayer(playerId);
             player.SimulatedBattlefield = new()
             {
@@ -34,18 +34,21 @@ namespace AscNet.Test
             CurrentConditionTable serum = TableReaderV2.Parse<CurrentConditionTable>().First(row => row.Type == 11202 && row.Params[1] == Inventory.ActionPoint);
             CurrentConditionTable coin = TableReaderV2.Parse<CurrentConditionTable>().First(row => row.Type == 11202 && row.Params[1] == Inventory.Coin);
             int packetId = 88_640;
+            long serumHeld = inventory.Items.Single(item => item.Id == Inventory.ActionPoint).Count;
             foreach (int count in new[] { 2, 1, 1, 0 })
             {
                 int previous = player.MissionProgress.ConditionCounters.GetValueOrDefault(clears.Id);
-                bool succeeds = count > 0 && previous + count <= 3;
+                bool succeeds = count > 0 && serumHeld >= (long)cost * count;
                 InvokeRegisteredRequestHandler("SweepRequest", harness.Session, ++packetId, new SweepRequest { StageId = stageId, Count = count });
                 SweepResponse response = (SweepResponse)ReadResponsePayload(harness, packetId, nameof(SweepResponse),
                     "sweep task progression", typeof(SweepResponse), maxPacketsToRead: 64);
                 AssertEqual(succeeds ? 0 : 1, response.Code, "sweep affordability and positive count boundary");
+                if (succeeds) serumHeld -= (long)cost * count;
                 int total = previous + (succeeds ? count : 0);
                 AssertEqual(total, player.MissionProgress.ConditionCounters.GetValueOrDefault(clears.Id), "sweep counts only committed clears");
                 AssertEqual(total * cost, player.MissionProgress.ConditionCounters.GetValueOrDefault(serum.Id), "sweep records actual serum cost");
                 AssertEqual(0, player.MissionProgress.ConditionCounters.GetValueOrDefault(coin.Id), "sweep does not count coin spending");
+                AssertEqual(serumHeld, inventory.Items.Single(item => item.Id == Inventory.ActionPoint).Count, "sweep spends authored serum");
             }
         }
     }

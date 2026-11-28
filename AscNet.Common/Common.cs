@@ -2,35 +2,41 @@
 using MongoDB.Bson.Serialization.Conventions;
 using MongoDB.Driver;
 using AscNet.Common.Database;
+using AscNet.Common.Storage;
 
 namespace AscNet.Common
 {
     public static class Common
     {
         public static readonly IConfig config;
-        private static readonly MongoClient mongoClient;
+
+        /// <summary>
+        /// The backend selected by <c>Database.Provider</c>. Held for the process lifetime because the Mongo
+        /// provider owns its client (letting it be collected would abort in-flight operations).
+        /// </summary>
+        public static readonly IDatabaseProvider databaseProvider;
+
         public static readonly IMongoDatabase db;
 
         static Common()
         {
-            config = new ConfigurationBuilder<IConfig>().UseJsonFile("Configs/config.json").Build();
+            // Hosts that keep their data outside the server directory (the SQLite test panel, the Android app)
+            // point ASCNET_CONFIG at their own file instead of editing Configs/config.json.
+            string configPath = Environment.GetEnvironmentVariable("ASCNET_CONFIG") is { Length: > 0 } custom
+                ? custom
+                : "Configs/config.json";
+            config = new ConfigurationBuilder<IConfig>().UseJsonFile(configPath).Build();
 
             // One rule for every persisted AscNet class (Player, MissionProgressState, Character, ...): a renamed/removed field in an old save
             // must not fail deserialization. Registered before any class map is built (first Common.db use).
             ConventionRegistry.Register("AscNetIgnoreExtraElements",
                 new ConventionPack { new IgnoreExtraElementsConvention(true) },
                 type => type.Namespace?.StartsWith("AscNet", StringComparison.Ordinal) == true);
-            
-            mongoClient = new(
-               new MongoClientSettings
-               {
-                   Server = new MongoServerAddress(config.Database.Host, config.Database.Port),
-                   ServerSelectionTimeout = TimeSpan.FromSeconds(2),
-                   ClusterConfigurator = MongoCommandMetrics.Configure
-                   //    Credential = MongoCredential.CreateCredential("admin", config.Database.Username, config.Database.Password)
-               }
-           );
-           db = mongoClient.GetDatabase(config.Database.Name);
+
+            // Every persisted model still speaks IMongoDatabase/IMongoCollection<T>; only the backend behind them
+            // changes, so a new provider never touches handlers or models.
+            databaseProvider = DatabaseProviderFactory.Resolve(config.Database.Provider);
+            db = databaseProvider.Open(config.Database);
         }
 
         /*

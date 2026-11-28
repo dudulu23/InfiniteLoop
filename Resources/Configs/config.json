@@ -1,4 +1,8 @@
 {
   "SkipCommonGuides": false,
-  "VerboseLevel": "Debug"
+  "VerboseLevel": "Debug",
+  "GameServer": {
+    "Host": "127.0.0.1",
+    "Port": 2335
+  }
 }

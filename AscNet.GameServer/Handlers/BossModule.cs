@@ -427,7 +427,7 @@ namespace AscNet.GameServer.Handlers
             };
             bool isFirstClear = !session.stage.Stages.TryGetValue((uint)request.StageId, out StageDatum? previousStageData)
                 || !previousStageData.Passed;
-            if (!TryCommitScore(session, pending, true, out StageDatum? stageData))
+            if (!TryCommitScore(session, pending, true, out StageDatum? stageData, consumeAttempt: false))
             {
                 session.SendResponse(new BossSingleAutoFightResponse { Code = 1 }, packet.Id);
                 return;
@@ -1470,7 +1470,8 @@ namespace AscNet.GameServer.Handlers
             Session session,
             BossSinglePendingScore pending,
             bool isAutoFight,
-            out StageDatum? stageData)
+            out StageDatum? stageData,
+            bool consumeAttempt = true)
         {
             stageData = null;
             SimulatedBattlefieldState state = session.player.SimulatedBattlefield;
@@ -1521,9 +1522,9 @@ namespace AscNet.GameServer.Handlers
                 return false;
             BossSingleGradeTable grade = ResolveGrade(state.BossLevelType);
             int stageStatus = DetermineStageStatus(state, pending.StageId, pending.Characters);
-            if (!CanConsumeAttempt(state, grade, pending.Characters, stageStatus))
+            if (consumeAttempt && !CanConsumeAttempt(state, grade, pending.Characters, stageStatus))
                 return false;
-            ConsumeAttempt(state, pending.Characters, stageStatus);
+            if (consumeAttempt) ConsumeAttempt(state, pending.Characters, stageStatus);
 
             BossSingleStageRecordState? record = state.BossStageRecords.Find(value => value.StageId == pending.StageId);
             if (record is null)

@@ -361,6 +361,12 @@ namespace AscNet.GameServer.Handlers
                     .Where(stageId => stageId > 0)
                     .Select(stageId => (StageId: (uint)stageId, chapter.ChapterId)))
                 .ToDictionary(entry => entry.StageId, entry => entry.ChapterId));
+        // Chapters that exist as rows but ship no stage list in the chapter table (e.g. 1013): their stages
+        // still update that chapter's last-pass position, resolved from the stage id's chapter prefix.
+        private static readonly Lazy<HashSet<int>> MainLineChapterIds = new(() =>
+            TableReaderV2.Parse<MainLineChapterTable>()
+                .Select(chapter => chapter.ChapterId)
+                .ToHashSet());
         private static readonly Lazy<IReadOnlyList<StageTable>> HiddenStageUnlockTargets = new(() =>
             TableReaderV2.Parse<StageTable>()
                 .Where(stage => stage.StageId > 0 && stage.UnlockEventId.Any(eventId => eventId > 0))
@@ -1388,6 +1394,9 @@ namespace AscNet.GameServer.Handlers
                 session.stage.Save();
                 TaskModule.RecordStageClear(session, req.StageId, 1, 0, true);
             }
+            // Story nodes carry no fight settle, but they still advance the chapter's continue position.
+            if (RecordMainLineLastPassStage(session, (uint)req.StageId, advanceOnly: false))
+                session.player.Save();
 
             session.SendPush(new NotifyStageData { StageList = [stageData] });
             SendMainLineLuosaitaSectionInfoIfCaptured(session, req.StageId);
@@ -2836,6 +2845,13 @@ namespace AscNet.GameServer.Handlers
                 ? previousStageData
                 : session.stage?.Stages.GetValueOrDefault(req.Result.StageId);
             bool isQuickClear = responseStageId != req.Result.StageId;
+            // A speedrun/transform settle that credits a stage which has never been cleared for real is that
+            // stage's first clear: it is recorded like a normal win (stars, pass count, pass time) so the chapter
+            // keeps its progress after a relogin. A record that exists with Passed only but no stars and no pass
+            // count (story/quick-clear leftovers) does not count as cleared yet, so replaying it heals the row.
+            bool creditedStageCleared = previousStageData is { Passed: true }
+                && (previousStageData.StarsMark != 0 || previousStageData.PassTimesTotal > 0);
+            bool recordsQuickClear = isQuickClear && creditedStageCleared;
             if (CerberusGameModule.IsStage(responseStageId))
             {
                 session.SendResponse(new FightSettleResponse { Code = FightAuthorizationError }, packet.Id);
@@ -3078,18 +3094,24 @@ namespace AscNet.GameServer.Handlers
                 ? req.Result.AddStars
                 : isTowerStage
                     ? (previousStageData?.StarsMark ?? 0L) | towerEarnedStars
-                    : (previousStageData?.StarsMark ?? 0L) | (isQuickClear ? 0L : 7L);
+                    : (previousStageData?.StarsMark ?? 0L) | (recordsQuickClear ? 0L : 7L);
             long stageAchievement = (previousStageData?.Achievement ?? 0L) | (long)requestedAchievement;
             StageDatum stageData = BuildFightSettleStageDatum(
                 responseStageId,
                 stageStarsMark,
                 stageAchievement,
                 bestCardIds,
-                isQuickClear,
+                recordsQuickClear,
                 previousStageData);
             // Keep Arcade progress unpublished until the preceding document saves have succeeded.
             if (!isTowerStage)
                 session.stage.AddStage(stageData);
+            if (isQuickClear)
+            {
+                session.log.Warn($"[STAGE-PROBE] settle fought={req.Result.StageId} credited={responseStageId}"
+                    + $" prev={(previousStageData is null ? "none" : $"passed={previousStageData.Passed} stars={previousStageData.StarsMark} times={previousStageData.PassTimesTotal} lastPass={previousStageData.LastPassTime}")}"
+                    + $" recordQuick={recordsQuickClear} stars={stageData.StarsMark} times={stageData.PassTimesTotal} lastPass={stageData.LastPassTime}");
+            }
 
             if (isQuickClear && MainLineLuosaitaPayloadFactory.HasCapturedStageProgress((int)req.Result.StageId))
             {
@@ -3125,14 +3147,9 @@ namespace AscNet.GameServer.Handlers
             {
                 TRPGModule.OnStageCleared(session, req.Result.StageId);
                 TrpgMaze.OnStageWon(session, checked((int)req.Result.StageId));
+                RecordMainLineLastPassStage(session, responseStageId);
             }
             TRPGBossFightResult? trpgBossResult = TRPGModule.RecordBossSettle(session, req.Result);
-            if (MainLineChapterIdsByStageId.Value.TryGetValue(responseStageId, out int mainLineChapterId))
-            {
-                session.player.FubenMainLineData ??= new();
-                session.player.FubenMainLineData.LastPassStage ??= new();
-                session.player.FubenMainLineData.LastPassStage[mainLineChapterId] = responseStageId;
-            }
             session.player.Save();
             session.inventory.Save();
             session.character.Save();
@@ -3404,6 +3421,81 @@ namespace AscNet.GameServer.Handlers
                     ? (previousStageData?.LastCardIds ?? [])
                     : bestCardIds
             };
+        }
+
+        /// <summary>
+        /// Resolves the main-line chapter a stage belongs to. Most chapters list their stages in the chapter
+        /// table; a chapter that only exists as a row (empty stage list, e.g. 1013) is resolved from the
+        /// chapter prefix of the stage id, and only when that chapter id is an authored row.
+        /// </summary>
+        internal static bool TryResolveMainLineChapterId(uint stageId, out int chapterId)
+        {
+            if (MainLineChapterIdsByStageId.Value.TryGetValue(stageId, out chapterId))
+                return true;
+
+            chapterId = checked((int)(stageId / 10000));
+            return chapterId > 0 && MainLineChapterIds.Value.Contains(chapterId);
+        }
+
+        /// <summary>
+        /// Keeps FubenMainLineData.LastPassStage (chapter -> stage the player continues from) current.
+        /// The client reads it for chapter progress and for the "continue from" position, so both fight settles
+        /// and story nodes have to call this. <paramref name="advanceOnly"/> keeps the furthest stage id for
+        /// fight settles; a story node is recorded as-is, because a story chapter's node ids do not follow the
+        /// order the client plays them in (chapter 1013: 10130200 is node 4, 10130171 is node 5).
+        /// </summary>
+        internal static bool RecordMainLineLastPassStage(Session session, uint stageId, bool advanceOnly = true)
+        {
+            if (!TryResolveMainLineChapterId(stageId, out int chapterId))
+                return false;
+
+            session.player.FubenMainLineData ??= new();
+            Dictionary<int, long> lastPassStage = session.player.FubenMainLineData.LastPassStage ??= new();
+            if (advanceOnly && lastPassStage.TryGetValue(chapterId, out long previous) && previous >= stageId)
+                return false;
+
+            lastPassStage[chapterId] = stageId;
+            return true;
+        }
+
+        /// <summary>
+        /// Rebuilds the per-chapter continue position from the persisted stage clears. Saves written by builds
+        /// that did not maintain the map then still report the chapter's progress. Only chapters whose stage list
+        /// the chapter table authors are rebuilt: for a chapter that is only resolvable from its stage id prefix
+        /// (chapter 1013) the id is not the story order, so guessing a position there would drop the player on
+        /// the wrong node; that chapter's position is only ever set by playing it.
+        /// </summary>
+        internal static bool ReconcileMainLineLastPassStages(Session session)
+        {
+            if (session.stage?.Stages is null)
+                return false;
+
+            session.player.FubenMainLineData ??= new();
+            Dictionary<int, long> lastPassStage = session.player.FubenMainLineData.LastPassStage ??= new();
+            Dictionary<int, long> furthestStageByChapter = new();
+            foreach (StageDatum stageData in session.stage.Stages.Values)
+            {
+                if (!stageData.Passed || stageData.StageId <= 0)
+                    continue;
+                if (!MainLineChapterIdsByStageId.Value.TryGetValue((uint)stageData.StageId, out int chapterId))
+                    continue;
+                if (lastPassStage.ContainsKey(chapterId))
+                    continue;
+                if (furthestStageByChapter.TryGetValue(chapterId, out long previous) && previous >= stageData.StageId)
+                    continue;
+                furthestStageByChapter[chapterId] = stageData.StageId;
+            }
+
+            bool changed = false;
+            foreach ((int chapterId, long stageId) in furthestStageByChapter)
+            {
+                lastPassStage[chapterId] = stageId;
+                changed = true;
+            }
+
+            if (changed)
+                session.player.Save();
+            return changed;
         }
 
         private static void SendMainLineLuosaitaSectionInfoIfCaptured(Session session, int stageId)

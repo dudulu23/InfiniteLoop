@@ -1,5 +1,6 @@
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
+using AscNet.Logging;
 using MessagePack;
 using StageRow = AscNet.Table.V2.share.fuben.StageTable;
 
@@ -7,6 +8,7 @@ namespace AscNet.GameServer.Handlers
 {
     internal class StageBookmarkModule
     {
+        private static readonly Logger log = new(typeof(StageBookmarkModule), LogLevel.DEBUG, LogLevel.DEBUG);
         [RequestPacketHandler("AddStageBookmarkRequest")]
         public static void AddStageBookmarkRequestHandler(Session session, Packet.Request packet)
         {
@@ -17,18 +19,27 @@ namespace AscNet.GameServer.Handlers
             }
             catch (MessagePackSerializationException)
             {
+                log.Warn($"AddStageBookmark deserialize failed raw={Convert.ToHexString(packet.Content ?? [])}");
                 session.SendResponse(new AddStageBookmarkResponse { Code = 5 }, packet.Id); // ParamsError
                 return;
             }
 
             // EN XMovieManager.IsShowBookmark permits these four stage types only.
             // Movie/action/selection IDs are client-owned story checkpoints, not reward claims.
+            // Retail requires the selection map on every bookmark: a request without it is a parameter error.
             if (request is null || request.StageId <= 0 || string.IsNullOrEmpty(request.MovieId)
                 || request.ActionId <= 0 || request.OptionInfos is null
-                || request.OptionInfos.Any(option => option.Key <= 0 || option.Value <= 0)
-                || !TableReaderV2.Parse<StageRow>().Any(stage => stage.StageId == request.StageId
-                    && stage.Type is 1 or 25 or 57 or 87))
+                || request.OptionInfos.Any(option => option.Key <= 0 || option.Value <= 0))
             {
+                log.Warn($"AddStageBookmark rejected(fields) stage={request?.StageId} movie='{request?.MovieId}' action={request?.ActionId} options={request?.OptionInfos?.Count}");
+                session.SendResponse(new AddStageBookmarkResponse { Code = 5 }, packet.Id); // ParamsError
+                return;
+            }
+
+            StageRow? stage = TableReaderV2.Parse<StageRow>().FirstOrDefault(row => row.StageId == request.StageId);
+            if (stage is null || stage.Type is not (1 or 25 or 57 or 87))
+            {
+                log.Warn($"AddStageBookmark rejected(stage) id={request.StageId} found={stage is not null} type={stage?.Type}");
                 session.SendResponse(new AddStageBookmarkResponse { Code = 5 }, packet.Id); // ParamsError
                 return;
             }

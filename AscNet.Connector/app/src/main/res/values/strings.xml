@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AscNet 连接器</string>
+    <string name="label_upstream">上游地址（PC 的 proxy.py）</string>
+    <string name="hint_upstream_host">10.0.2.2 或 192.168.200.x 或 ZT IP</string>
+    <string name="label_ports">本地端口  mitm=8082  socks=8083</string>
+    <string name="zt_enable">经 ZeroTier 拨号</string>
+    <string name="copy_zt">复制 ZT 配置</string>
+    <string name="copy_lan">复制 LAN 配置</string>
+    <string name="hint_net_id">ZeroTier network id，例如 8056c2e21c000001</string>
+    <string name="start">启动</string>
+    <string name="stop">停止</string>
+    <string name="selftest">自检</string>
+    <string name="status_idle">未启动</string>
+    <string name="notif_channel">连接器</string>
+    <string name="notif_title">连接器运行中</string>
+</resources>

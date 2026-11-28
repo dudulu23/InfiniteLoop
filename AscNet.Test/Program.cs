@@ -10,6 +10,7 @@ using AscNet.SDKServer.Models;
 using AscNet.Table.V2.share.guide;
 using AscNet.Table.V2.share.partner;
 using AscNet.Table.V2.share.fuben;
+using AscNet.Table.V2.share.fuben.repeatchallenge;
 using AscNet.Table.V2.client.fuben.arena;
 using AscNet.Table.V2.share.fuben.arena;
 using AscNet.Table.V2.share.fuben.bossactivity;
@@ -84,6 +85,9 @@ namespace AscNet.Test
                 // Score expectations must not depend on the install-wide /warzone dmg settings.
                 AscNet.GameServer.Handlers.ArenaLocalScoreSettings.PathOverride =
                     Path.Combine(Path.GetTempPath(), $"ascnet-test-{Environment.ProcessId}-none.local.json");
+                // The harness shares this machine with builds/services: a slow handler can exceed the 10s session idle
+                // window and cancel the socket mid-assertion ("session socket closed"). Widen it for test runs only.
+                Environment.SetEnvironmentVariable("ASCNET_SESSION_IDLE_SECONDS", "180");
                 if (args.Contains("--profile-compat-only"))
                 {
                     ValidateProfileCompatibility();
@@ -257,6 +261,16 @@ namespace AscNet.Test
                 if (args.Contains("--store-purchases-only"))
                 {
                     ValidateStorePurchases();
+                    return;
+                }
+                if (args.Contains("--coating-release-only"))
+                {
+                    ValidateCoatingReleaseCatalog();
+                    return;
+                }
+                if (args.Contains("--coating-shops-only"))
+                {
+                    ValidateCoatingShops();
                     return;
                 }
                 if (args.Contains("--cn-first-pay-only"))
@@ -24671,6 +24685,9 @@ namespace AscNet.Test
             player.SimulatedBattlefield.RepeatChallengeCleared = true;
             player.SimulatedBattlefield.RepeatChallengeLevel = 25;
             inventory.Do(Inventory.ActionPoint, 60);
+            // Auto Battle charges the mode's authored per-clear cost (RepeatChallengeStage.ActionPoint).
+            int repeatSweepCost = TableReaderV2.Parse<RepeatChallengeStageTable>()
+                .Single(row => row.Id == 30_090_802).ActionPoint;
             const int repeatSweepPacketId = 81_099;
             InvokeRegisteredRequestHandler(
                 nameof(SweepRequest),
@@ -24684,8 +24701,8 @@ namespace AscNet.Test
             AssertEqual(2, repeatSweep.SweepRewards.Count, "Simulated Battlefield auto-clear reward batches");
             AssertEqual(1, repeatSweep.SweepRewards[0].RewardGoods.Count,
                 "Simulated Battlefield auto-clear visible reward goods");
-            AssertEqual(0L, inventory.Items.Single(item => item.Id == Inventory.ActionPoint).Count,
-                "Simulated Battlefield auto-clear action-point cost");
+            AssertEqual(60L - repeatSweepCost * 2L, inventory.Items.Single(item => item.Id == Inventory.ActionPoint).Count,
+                "Simulated Battlefield auto-clear spends the mode's authored serum");
             player.SimulatedBattlefield.RepeatChallengeLevel = 1;
             player.SimulatedBattlefield.RepeatChallengeExp = 0;
             player.SimulatedBattlefield.RepeatChallengeCleared = false;

@@ -1,5 +1,6 @@
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
+using AscNet.Logging;
 using AscNet.Table.V2.share.fuben.mainline;
 using AscNet.Table.V2.share.reward;
 using MessagePack;
@@ -20,11 +21,14 @@ namespace AscNet.GameServer.Handlers
         public int Code;
         public List<RewardGoods> RewardGoodsList { get; set; } = new();
     }
+
 #pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider declaring as nullable.
     #endregion
 
     internal class TreasureModule
     {
+        private static readonly Logger log = new(typeof(TreasureModule), LogLevel.DEBUG, LogLevel.DEBUG);
+
         [RequestPacketHandler("ReceiveTreasureRewardRequest")]
         public static void HandleReceiveTreasureRewardRequestHandler(Session session, Packet.Request packet)
         {
@@ -35,13 +39,15 @@ namespace AscNet.GameServer.Handlers
 
         private static TreasureRewardResponse ClaimMainLineTreasureReward(Session session, int treasureId)
         {
+            int claimKey = treasureId;
+
             TreasureTable? treasure = TableReaderV2.Parse<TreasureTable>().FirstOrDefault(x => x.TreasureId == treasureId);
             if (treasure is null)
             {
                 return new TreasureRewardResponse { Code = 20003008 };
             }
 
-            if (session.player.FubenMainLineData.TreasureData.Contains(treasureId))
+            if (session.player.FubenMainLineData.TreasureData.Contains(claimKey))
             {
                 return new TreasureRewardResponse { Code = 20003010 };
             }
@@ -57,7 +63,7 @@ namespace AscNet.GameServer.Handlers
                 return new TreasureRewardResponse { Code = 20003008 };
             }
 
-            if (!session.player.AddTreasure(treasureId))
+            if (!session.player.AddTreasure(claimKey))
             {
                 return new TreasureRewardResponse { Code = 20003010 };
             }

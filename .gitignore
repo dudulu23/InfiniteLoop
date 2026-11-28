@@ -410,6 +410,12 @@ AscNet.Android/signing.props
 # Local CDN certificate bundle (contains a private key and its password)
 AscNet.Android/certs/*.password.txt
 
+# SQLite save files created next to the server config
+*.db
+*.db-shm
+*.db-wal
+save/
+
 # Gradle / Android build outputs
 AscNet.Connector/.gradle/
 AscNet.Connector/**/build/

@@ -4,5 +4,9 @@
   "GameServer": {
     "Host": "127.0.0.1",
     "Port": 2335
+  },
+  "Database": {
+    "Name": "asc_net",
+    "Path": "../save/asc_net.db"
   }
 }

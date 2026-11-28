@@ -40,27 +40,16 @@ namespace AscNet.Common
 
         interface IDatabase
         {
-            /// <summary>
-            /// Storage backend name resolved by <c>DatabaseProviderFactory</c>; <c>Mongo</c> is the desktop
-            /// default and what every configuration written before this setting existed means.
-            /// </summary>
-            [Option(DefaultValue = "Mongo")]
-            string Provider { get; set; }
-
-            [Option(DefaultValue = "127.0.0.1")]
-            string Host { get; set; }
-
-            [Option(DefaultValue = (ushort)27017)]
-            ushort Port { get; set; }
-
+            /// <summary>Database namespace inside the SQLite file.</summary>
             [Option(DefaultValue = "asc_net")]
             string Name { get; set; }
 
             /// <summary>
-            /// SQLite file used by the <c>Sqlite</c> provider. Relative paths resolve against the working
-            /// directory, which is where the host unpacks the server resources.
+            /// SQLite file holding every collection, kept in the repository's <c>save</c> folder by default.
+            /// Relative paths resolve against the working directory, which is where the host unpacks the server
+            /// resources (<c>Resources/</c>), so <c>../save/asc_net.db</c> is the sibling <c>save</c> folder.
             /// </summary>
-            [Option(DefaultValue = "asc_net.db")]
+            [Option(DefaultValue = "../save/asc_net.db")]
             string Path { get; set; }
         }
 

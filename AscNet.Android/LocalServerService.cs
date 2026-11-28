@@ -119,7 +119,7 @@ namespace AscNet.LocalServer
             {
                 // Only after a successful start: Server's constructor reads Common.config, and Common's static
                 // constructor caches the storage backend from ASCNET_CONFIG — reading it before Prepare() ran
-                // would pin the process to the default Mongo backend.
+                // would pin the process to the default Configs/config.json save.
                 if (ServerHost.Ready)
                     online = AscNet.GameServer.Server.Instance.Sessions.Count;
             }

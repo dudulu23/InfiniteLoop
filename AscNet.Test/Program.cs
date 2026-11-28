@@ -873,9 +873,9 @@ namespace AscNet.Test
                     ValidatePartnerDecomposeCompatibilitySuite();
                     return;
                 }
-                if (args.Contains("--partner-decompose-real-mongo-only"))
+                if (args.Contains("--partner-decompose-real-sqlite-only"))
                 {
-                    ValidatePartnerDecomposeRealMongoDurability();
+                    ValidatePartnerDecomposeRealSqliteDurability();
                     return;
                 }
 

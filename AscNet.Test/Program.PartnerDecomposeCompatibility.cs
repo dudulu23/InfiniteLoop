@@ -826,16 +826,17 @@ namespace AscNet.Test
             ValidatePartnerDecomposeReconnectCompatibility();
         }
 
-        // Opt-in real Mongo verification: serialization, persistence, reload, and recovery.
-        private static void ValidatePartnerDecomposeRealMongoDurability()
+        // Opt-in real-store verification: serialization, persistence, reload, and recovery.
+        private static void ValidatePartnerDecomposeRealSqliteDurability()
         {
-            if (AscNet.Common.Common.config.Database.Host != "127.0.0.1"
-                || AscNet.Common.Common.config.Database.Port == 27017
+            string path = AscNet.Common.Common.config.Database.Path;
+            if (string.IsNullOrWhiteSpace(path)
+                || string.Equals(Path.GetFileName(path), "asc_net.db", StringComparison.OrdinalIgnoreCase)
                 || AscNet.Common.Common.config.Database.Name == "asc_net"
                 || AscNet.Common.Common.db.DatabaseNamespace.DatabaseName
                     != AscNet.Common.Common.config.Database.Name)
                 throw new InvalidOperationException(
-                    "PartnerDecompose real-Mongo verification requires an isolated non-default MongoDB.");
+                    "PartnerDecompose real-store verification requires an isolated non-default SQLite database.");
 
             PacketFactory.LoadPacketHandlers();
             long uid = Random.Shared.NextInt64(80_000_000, 90_000_000);
@@ -875,7 +876,7 @@ namespace AscNet.Test
 
             // No MongoCollectionOverride is installed: this SaveChecked call writes the production collection.
             using (LoopbackSessionHarness source = new(character, player, inventory,
-                       "partner-decompose-real-mongo-source", startClientLoop: false))
+                       "partner-decompose-real-sqlite-source", startClientLoop: false))
             {
                 source.Session.player.PendingPartnerDecompose = pending;
                 source.Session.player.SaveChecked();
@@ -903,7 +904,7 @@ namespace AscNet.Test
 
             using (LoopbackSessionHarness recovered = new(persistedPendingCharacter,
                        persistedPendingPlayer, persistedPendingInventory,
-                       "partner-decompose-real-mongo-recovery", startClientLoop: false))
+                       "partner-decompose-real-sqlite-recovery", startClientLoop: false))
             {
                 recovered.Session.stage = loginStage;
                 MethodInfo buildNotifyLogin = RequiredMethod(
@@ -939,7 +940,7 @@ namespace AscNet.Test
                 .ToDictionary(item => item.Id, item => item.Count);
             (Player replayPlayer, Character replayCharacter, Inventory replayInventory) = Reload();
             using (LoopbackSessionHarness replay = new(replayCharacter, replayPlayer, replayInventory,
-                       "partner-decompose-real-mongo-replay"))
+                       "partner-decompose-real-sqlite-replay"))
             {
                 InvokeRegisteredRequestHandler(nameof(PartnerDecomposeRequest), replay.Session, 17_800,
                     new PartnerDecomposeRequest { PartnerIds = [partner.Id] });

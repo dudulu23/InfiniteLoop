@@ -7,7 +7,7 @@ using MongoDB.Driver.Core.Clusters;
 namespace AscNet.Common.Storage.Local
 {
     /// <summary>
-    /// Local backend used where a MongoDB server is not available (the phone build).
+    /// The storage backend: a single SQLite file instead of a database server.
     /// </summary>
     /// <remarks>
     /// It implements the driver's own <see cref="IMongoClient"/>/<see cref="IMongoDatabase"/>/
@@ -15,13 +15,11 @@ namespace AscNet.Common.Storage.Local
     /// harness needed a change: only the backend behind <see cref="AscNet.Common.Common.db"/> differs.
     /// Documents are held in memory per collection and every write is persisted to SQLite.
     /// </remarks>
-    public sealed class SqliteDatabaseProvider : IDatabaseProvider
+    public sealed class SqliteDatabaseProvider
     {
-        public string Name => "Sqlite";
-
         public IMongoDatabase Open(IConfig.IDatabase options)
         {
-            string path = string.IsNullOrWhiteSpace(options.Path) ? "asc_net.db" : options.Path;
+            string path = string.IsNullOrWhiteSpace(options.Path) ? "../save/asc_net.db" : options.Path;
             LocalClient client = new(path);
             return client.GetDatabase(options.Name);
         }

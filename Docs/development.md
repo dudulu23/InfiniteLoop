@@ -2,7 +2,7 @@
 
 Technical reference for working on InfiniteLoop, a branch of [AscNet](https://github.com/rafi1212122/AscNet): client/protocol targets, per-feature implementation notes, running the server directly or through the Steam/PC bridge, testing, and repository rules. Players should start with the [README](../README.md).
 
-This is research/dev infrastructure, not an official service. It expects a local client, a local AscNet process, and a local MongoDB database.
+This is research/dev infrastructure, not an official service. It expects a local client, a local AscNet process, and a local SQLite save file.
 
 ## Current target
 
@@ -452,7 +452,7 @@ This also covers the earlier broken state where `Gender` may have been written b
 | `Mods/` | Launcher-managed Lua/table client mods and authoring instructions. |
 | `proxy.py` | mitmproxy script that routes client HTTP traffic back to local AscNet. |
 | `cdn_mirror.py` | Caching mirror for the client's resource-download CDN (keeps an old build installable; see [android-no-root.md](android-no-root.md)). |
-| `run_steam.py` | Steam/PC bridge runner for AscNet + proxy + optional MongoDB + launch command. |
+| `run_steam.py` | Steam/PC bridge runner for AscNet + proxy + launch command. |
 | `launch-pgr-ascnet.sh` | macOS/CrossOver launch example for the Steam client. |
 
 ## Requirements
@@ -460,7 +460,7 @@ This also covers the earlier broken state where `Gender` may have been written b
 Minimum local tooling:
 
 - .NET SDK 8
-- MongoDB reachable at `127.0.0.1:27017`, or `mongod` available for `run_steam.py --with-mongo`
+- A writable directory for the SQLite save (default `save/asc_net.db` in the repo root)
 - Python 3.10 or newer for `run_steam.py`
 - mitmproxy/mitmdump for Steam/PC bridge mode
 - A local Punishing: Gray Raven PC/Steam installation for client testing
@@ -519,7 +519,7 @@ gh release create launcher-media-1 --repo reiserFSs/InfiniteLoop --prerelease --
 
 ## Running AscNet directly
 
-Start MongoDB first, then run:
+No database server is needed: the server creates its SQLite save on first start. Run:
 
 ```bash
 dotnet run --project AscNet/AscNet.csproj -- --urls http://127.0.0.1:8080
@@ -531,9 +531,8 @@ Default config values come from `AscNet.Common/Config.cs`:
 | --- | --- |
 | Game server host | `127.0.0.1` |
 | Game server port | `2335` |
-| MongoDB host | `127.0.0.1` |
-| MongoDB port | `27017` |
-| MongoDB database | `asc_net` |
+| SQLite database name | `asc_net` |
+| SQLite file | `../save/asc_net.db` (repo `save/` folder) |
 
 `Resources/Configs/config.json` may be left empty to use those defaults, or populated with overrides.
 
@@ -625,16 +624,16 @@ so a new client can be staged beside the old corpus (`../PGR_DATA/en-4.9/{lua,by
 
 ## Running with the Steam/PC bridge
 
-Basic local bridge with MongoDB managed by the runner:
+Basic local bridge (AscNet persists to its SQLite file; the runner starts no database):
 
 ```bash
-python3 run_steam.py --with-mongo
+python3 run_steam.py
 ```
 
 Run AscNet, proxy traffic, and launch the client command:
 
 ```bash
-python3 run_steam.py --with-mongo --launch-cmd ./launch-pgr-ascnet.sh
+python3 run_steam.py --launch-cmd ./launch-pgr-ascnet.sh
 ```
 
 Useful options:
@@ -650,7 +649,6 @@ Common options:
 | `--sdk-url http://127.0.0.1:8080` | Local SDK/config URL exposed by AscNet. |
 | `--proxy-host 127.0.0.1` | mitmproxy bind host. |
 | `--proxy-port 8081` | mitmproxy bind port. |
-| `--with-mongo` | Start local MongoDB if it is not already reachable. |
 | `--ascnet-username test` | Local AscNet account used for Steam login handoff. |
 | `--ascnet-password test` | Password used when creating that local account. |
 | `--gate-fallback-username <name>` | Map unknown Steam/KRSDK gate logins to an existing local account. |
@@ -679,7 +677,7 @@ The runner sets:
 The runner can create or verify a local account before the client launches:
 
 ```bash
-python3 run_steam.py --with-mongo --ascnet-username test --ascnet-password test
+python3 run_steam.py --ascnet-username test --ascnet-password test
 ```
 
 The underlying account endpoints are:
@@ -739,12 +737,12 @@ dotnet build AscNet/AscNet.csproj
 Local runtime state should stay out of commits:
 
 - `.runtime/`
-- `.runtime/mongo`
 - `.runtime/proxy-flows.log`
 - build outputs under `bin/` and `obj/`
+- SQLite save files (`*.db`, `*.db-wal`, `*.db-shm`)
 - packet captures (`.pcap`, `.pcapng`, `.cap`), `proxylog`, and `.DS_Store`
 
-Do not commit runtime logs, MongoDB files, client binaries, or captured credentials.
+Do not commit runtime logs, SQLite save files, client binaries, or captured credentials.
 
 The host's resource-copy rules exclude local `.runtime/`, `bin/`, and `obj/` directories, logs, packet captures, and macOS metadata. Runtime JSON and MessagePack resources remain included. Use a fresh output directory when checking packaging; exclusions do not remove files left by older builds.
 

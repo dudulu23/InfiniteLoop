@@ -130,11 +130,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--proxy-port", type=int, default=8081, help="mitmproxy listen port. Default: %(default)s")
     parser.add_argument("--dotnet", default=os.environ.get("DOTNET"), help="dotnet executable. Defaults to DOTNET, PATH, then /Users/reiserfs/.dotnet/dotnet")
     parser.add_argument("--mitm", default=os.environ.get("MITMPROXY"), help="mitmproxy/mitmdump executable. Defaults to MITMPROXY, mitmdump, then mitmproxy")
-    parser.add_argument("--with-mongo", action="store_true", help="Start a local mongod for AscNet login/player data if MongoDB is not already reachable.")
-    parser.add_argument("--mongod", default=os.environ.get("MONGOD"), help="mongod executable. Defaults to MONGOD, then PATH.")
-    parser.add_argument("--mongo-host", default="127.0.0.1", help="MongoDB bind/check host. Default: %(default)s")
-    parser.add_argument("--mongo-port", type=int, default=27017, help="MongoDB bind/check port. Default: %(default)s")
-    parser.add_argument("--mongo-dbpath", default=".runtime/mongo", help="Local mongod dbpath when --with-mongo starts MongoDB. Default: %(default)s")
     parser.add_argument(
         "--gate-fallback-username",
         default=os.environ.get("ASCNET_GATE_FALLBACK_USERNAME"),
@@ -214,41 +209,6 @@ def merge_version_dll_override(current: str) -> str:
     if not has_version:
         parts.append("version=n,b")
     return ";".join(parts)
-
-
-def executable_basename(path: str) -> str:
-    normalized = path.replace("\\", "/").rstrip("/")
-    return normalized.rsplit("/", 1)[-1]
-
-
-def local_mongod_command(mongod: str, dbpath: str, host: str, port: int, logpath: str) -> list[str]:
-    command = [
-        mongod,
-        "--dbpath",
-        dbpath,
-        "--bind_ip",
-        host,
-        "--port",
-        str(port),
-        "--logpath",
-        logpath,
-        "--logappend",
-        "--quiet",
-    ]
-    # pathlib on Linux does not split Windows paths, and Wine launches mongod.exe that way.
-    if sys.platform != "win32" and executable_basename(mongod).lower() == "mongod.exe":
-        command.extend(["--setParameter", "diagnosticDataCollectionEnabled=false"])
-    return command
-
-
-def resolve_mongod(value: str | None) -> str:
-    candidates = [value, shutil.which("mongod")]
-    for candidate in candidates:
-        if candidate and Path(candidate).exists():
-            return candidate
-        if candidate and shutil.which(candidate):
-            return candidate
-    raise SystemExit("mongod not found. Install MongoDB, pass --mongod /path/to/mongod, or start MongoDB yourself on 127.0.0.1:27017.")
 
 
 def can_connect(host: str, port: int, timeout: float = 0.5) -> bool:
@@ -429,8 +389,8 @@ def ensure_ascnet_account(sdk_url: str, username: str, password: str, timeout: f
         raise RuntimeError(str(register_payload.get("msg") or login_payload.get("msg") or "unknown account error"))
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, RuntimeError) as exc:
         raise SystemExit(
-            f"Could not ensure AscNet account '{username}'. Start MongoDB with --with-mongo, "
-            f"or pass --no-ensure-account for config-only testing. Details: {exc}"
+            f"Could not ensure AscNet account '{username}'. Check that AscNet started with a writable "
+            f"Database.Path, or pass --no-ensure-account for config-only testing. Details: {exc}"
         )
 
 
@@ -648,20 +608,6 @@ def main() -> int:
 
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
-
-    if args.with_mongo:
-        if can_connect(args.mongo_host, args.mongo_port):
-            print(f"MongoDB already reachable: {args.mongo_host}:{args.mongo_port}", flush=True)
-        else:
-            mongod = resolve_mongod(args.mongod)
-            dbpath = (ROOT / args.mongo_dbpath).resolve()
-            dbpath.mkdir(parents=True, exist_ok=True)
-            logpath = dbpath.parent / "mongod.log"
-            mongo = popen(local_mongod_command(mongod, str(dbpath), args.mongo_host, args.mongo_port, str(logpath)), env=env)
-            processes.append(mongo)
-            wait_for_tcp(args.mongo_host, args.mongo_port, 20.0, "MongoDB")
-    elif not can_connect(args.mongo_host, args.mongo_port):
-        print(f"MongoDB not reachable on {args.mongo_host}:{args.mongo_port}; config endpoints work, but login/player APIs will fail until MongoDB is running.", flush=True)
 
     region, identity, source = resolve_region(Path(args.client_dir).expanduser(), args.client_region)
     print(f"Client region {region} ({source}): KRSDK cache {krsdk_cache_dir(identity)}, profile {local_low_dir(identity)}", flush=True)

@@ -358,7 +358,7 @@ namespace AscNet.LocalServer
             // Point the server at our config and working directory BEFORE any server type is touched: Common reads
             // ASCNET_CONFIG from its static constructor and caches the backend for the process lifetime, so anything
             // that reaches a server type first (Server's constructor reads Common.config.GameServer.Port) would pin
-            // it to the default Mongo backend and fail to start.
+            // it to the default Configs/config.json save and fail to start.
             Directory.SetCurrentDirectory(root);
             Environment.SetEnvironmentVariable("ASCNET_CONFIG", WriteConfig(context));
 
@@ -515,9 +515,6 @@ namespace AscNet.LocalServer
                 GameServer = new { Host = "127.0.0.1", Port = GamePort },
                 Database = new
                 {
-                    Provider = "Sqlite",
-                    Host = "127.0.0.1",
-                    Port = 27017,
                     Name = "asc_net",
                     Path = DatabasePath(context)
                 }

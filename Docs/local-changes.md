@@ -120,7 +120,7 @@ CN 4.8 客户端自带的 `Task.tab` 与 EN 表结构不一致，未做处理的
 | --- | --- |
 | `gui/ascnet_console.py`、`gui/AscNet控制台.bat` | PySide6 控制台源码：启停服务端/游戏、系统代理开关、日志跟随 |
 | `AscNetConsole.exe` | 上述控制台的 PyInstaller 单文件包；**2026-10-31 已不在工作区**（要恢复需按 `.runtime/AscNetConsole.spec` 重新打包，源码改动才会进入 exe） |
-| `start-game.ps1`、`start.bat`、`stop.bat` | 一键启动/停止（服务端 + 代理 + 游戏） |
+| `start-game.ps1` | 命令行一键启动/停止（服务端 + 代理 + 游戏）；面板已自带同样流程（直接起 `run_steam.py`），`start.bat`/`stop.bat` 已删除 |
 | `client-bridge/` | 客户端侧桥接产物（`AscNetClient.exe`、证书、`server.txt`） |
 | `server-ip.txt` | 服务端局域网 IP |
 | `Docs/local-changes.md` | 本记录本身，也不在 git 中（勿删） |
@@ -136,7 +136,7 @@ CN 4.8 客户端自带的 `Task.tab` 与 EN 表结构不一致，未做处理的
    - 刻意不在「服务停止」时另起本地 mongod，否则数据目录不同会像是玩家数据丢失。
    两行按钮：主行放启停类，第二个 `switches` 行放代理开关与数据库开关，避免主行过挤。
 5. 整体换成白色主题：页面纯白、卡片 `#f7f8fa` 浅灰带描边、日志区纯白深字；状态强调色改为深绿 `#15803d`／深红 `#dc2626`／深蓝 `#2563eb`／深橙 `#b45309`／灰 `#6b7280`，保证白底对比度。
-6. 新增「切到上游版 / 切到自制版」按钮（switches 行，仅服务端模式），用于在本地自制代码与纯 `origin/master` 之间一键切换，见第 10 节。
+6. 新增「切到上游版 / 切到自制版」按钮（switches 行，仅服务端模式），用于在本地自制代码与纯 `origin/master` 之间一键切换，见第 10 节（**2026-11-28 已移除**）。
 7. 「停止服务端 / 一键停止」不再静默失败（2026-11-09）：原先 `taskkill` 走 `_popen`，stdout/stderr 全丢进 `DEVNULL`，服务端**以管理员权限启动**时普通权限控制台收到 `Access is denied` 也毫无提示，表现就是「点了没反应」。现在 `kill_process_tree()` 捕获输出、按系统代码页（cp936）解码，识别 `denied` / `拒绝访问` 后弹窗询问是否提权（`Start-Process … -Verb RunAs` 跑 `start-game.ps1 -Restore`）；「一键停止」改用 `_popen_logged`，脚本报错直接进日志面板。版本切换前复用同一函数，停不掉时中止切换而不是撞上 dll 占用。
 8. 面板默认以管理员权限打开（2026-11-11）：入口 `gui/AscNet控制台.bat` 用 `fltmc` 判权，未提权时 `Start-Process -Verb RunAs` 重新拉起自身；`gui/ascnet_console.py` 的 `main()` 再用 `IsUserAnAdmin()` 兜一层（已提权直接进入，UAC 被拒弹提示并退出），保证直接运行脚本时也不会降权。
 
@@ -211,7 +211,9 @@ CN 4.8 客户端自带的 `Task.tab` 与 EN 表结构不一致，未做处理的
 - 2026-11-17（`44bc024` → `7d8275c`）用例实测（`DOTNET_ROLL_FORWARD=LatestMajor`，MongoDB 27017 在线）：**通过** `--store-purchases-only`（含上游新增 `ValidatePurchaseIconsResolve`，本地 33 个目录图标全部可解析）、`--shop-compat-only`、`--coating-release-only`、`--coating-shops-only`、`--simulated-battlefield-compat-only`、`--sweep-task-progress-only`、`--passport-tasks-only`、`--stronghold-cycle-only`（覆盖上游 `StrongholdModule` 改动）、`--region-tables-only`（覆盖本地改后的 Android 公告断言）、`--free-notice-only`；**失败**（均与本次合并无关，见第 5 节）`--boss-single-compat-only`（本地自动战斗不消耗挑战次数 vs 上游 `expected '1', got '0'`）、`--version-46-bootstrap-only`（上游断言要求 `48113`，全表无此 TimeId）
 - 2026-11-17 未跑：其余开关；完整 harness 仍卡在既有的 `ASCNET_CERBERUS_AGENCY` / `ASCNET_LUA` 前置（注意 `--version-46-bootstrap-only` 拼错成 `--version46-...` 会落到完整 harness，同样报这个 `FileNotFoundException`）
 
-## 10. 版本切换：自制版 ↔ 上游版（2026-11-09）
+## 10. 版本切换：自制版 ↔ 上游版（2026-11-09，2026-11-28 已移除）
+
+> 2026-11-28：该功能已从控制台删除（按钮、`InfiniteLoop/` 工作树、`version-switch.json` 状态、编译与同步逻辑全部移除），面板只启动本工作区代码。下面保留原始记录，仅供回溯。
 
 控制台 switches 行的「切到上游版 / 切到自制版」按钮，在**本地自制代码**与**纯 `origin/master`**之间切换。
 

@@ -4,7 +4,7 @@ description: Use when a player reports an AscNet bug (error popup, stuck screen,
 ---
 
 # 1. Collect logs (ask for all that apply)
-- Server: launcher install `%LOCALAPPDATA%\AscNetLauncher\local\logs\server.log` plus `server.previous.log` (and `mongod.log`); or the console output of `dotnet run`. Verbosity `Debug` (default) includes full response content; see `AscNet.Launcher/docs/player-diagnostics.md`.
+- Server: launcher install `%LOCALAPPDATA%\AscNetLauncher\local\logs\server.log` plus `server.previous.log`; or the console output of `dotnet run`. Verbosity `Debug` (default) includes full response content; see `AscNet.Launcher/docs/player-diagnostics.md`.
 - `launcher.log` beside `AscNetLauncher.exe`; `ascnet-patch.log` beside `PGR.exe` (last launch only).
 - Game log: newest `PGR/log/*.log` under the client's persistentDataPath (Windows: `%USERPROFILE%\AppData\LocalLow\kurogame\PGR`; elsewhere inside the Wine prefix). Grep `<Error>` and Lua tracebacks.
 - Client-log floods like `无法找到任务配置Id`/`MailCollectionBoxActivity.tab 索引id` (one stack trace per unknown id, ~44×) mean the server sent ids the player's regional client tables lack; the freeze trips the 10 s idle drop and the client reconnects, losing its pending RPCs (infinite loading). Check the region (`PkgId`/package in the log, `Player.ClientRegion`) against `Docs/development.md` "Region tables".
@@ -16,7 +16,7 @@ description: Use when a player reports an AscNet bug (error popup, stuck screen,
 - "Request handler not found" = unimplemented request: first check the client really issues it (`ascnet-handler-checklist`).
 
 # 3. Check the player's state
-`mongosh asc_net` (use the player's configured database name), collections `players`, `characters`, `inventory`, `stages`. Query by Uid; read-only. Repairs are destructive: preview, get consent, stop the server first.
+The player's save is the SQLite file at `Common.config.Database.Path` (default `save/asc_net.db` in the repo root). Collections `players`, `characters`, `inventory`, `stages` live in the `documents` table (`collection`, `doc_key`, `bson`); decode the BSON blobs to read a document and query by Uid. Read-only. Repairs are destructive: preview, get consent, stop the server first.
 
 # 4. Probe a live client (optional, your own client)
 `Scripts/pgr.py` drives the Proxima inspector; setup in `pgr-lua-mods`. Typical probes:

@@ -37,13 +37,13 @@ Proven on 4.8 → 4.9. Each step lists the trap that cost time.
 # Verification isolation
 Runtime configuration is `Configs/config.json` (under the working directory), not a root `Config.json`.
 1. Use a private working directory with its own real `Configs/` directory (copy it; symlink only read-only children). The harness rewrites `Configs/config.json` and may create/delete `Configs/SecondMenuNotice.json`; a directory-level `Configs` symlink is unsafe.
-2. Start your own `mongod` on an unused loopback port with a private dbpath. Full-suite DB name must begin `ascnet_manual_full_`.
-3. Before any handler runs, assert both `Common.config.Database` endpoint and `Common.db.DatabaseNamespace.DatabaseName`; file existence isn't enough. Login triggers guild migration/index initialization.
+2. Give the run its own SQLite save: a unique `Database.Path` file plus a `Database.Name` that begins `ascnet_manual_full_` for the full suite.
+3. Before any handler runs, assert both `Common.config.Database.Path` and `Common.db.DatabaseNamespace.DatabaseName`; file existence isn't enough. Login triggers guild migration/index initialization.
 4. Run the focused selector, changed modes, login/config/notice checks, then the full diff (`ascnet-differential-full-harness`). Delete incidental version-string assertions instead of re-pinning them; keep observable persistence, schedule, rejection and retry contracts.
 5. Fault-injection reloads use `RecordingMongoCollectionProxy.LastReplacement` (attempted write) vs `LastSuccessfulReplacementBson` (committed). Keep failure-before-write distinct from lost acknowledgement.
 6. Label injected-date successes separately from live-calendar rejection; restore in-memory calendar overrides in `finally`.
 7. To replay original Lua against loopback packets see `pgr-headless-lua-wire-replay`.
-8. Afterwards stop only your mongod and delete probe sources, packet transcripts and private data. Never commit databases or captures.
+8. Afterwards delete probe sources, packet transcripts, private data and the run's SQLite files. Never commit saves or captures.
 
 # If isolation was wrong
 Stop, fix the config, audit the executed call paths. Without a baseline don't claim the database was untouched; report the uncertainty.

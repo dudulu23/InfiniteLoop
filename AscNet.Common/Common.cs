@@ -2,7 +2,6 @@
 using MongoDB.Bson.Serialization.Conventions;
 using MongoDB.Driver;
 using AscNet.Common.Database;
-using AscNet.Common.Storage;
 
 namespace AscNet.Common
 {
@@ -11,10 +10,10 @@ namespace AscNet.Common
         public static readonly IConfig config;
 
         /// <summary>
-        /// The backend selected by <c>Database.Provider</c>. Held for the process lifetime because the Mongo
-        /// provider owns its client (letting it be collected would abort in-flight operations).
+        /// The SQLite backend behind <see cref="db"/>. Held for the process lifetime so the document store it
+        /// owns stays alive with the database it serves.
         /// </summary>
-        public static readonly IDatabaseProvider databaseProvider;
+        public static readonly Storage.Local.SqliteDatabaseProvider databaseProvider = new();
 
         public static readonly IMongoDatabase db;
 
@@ -33,9 +32,8 @@ namespace AscNet.Common
                 new ConventionPack { new IgnoreExtraElementsConvention(true) },
                 type => type.Namespace?.StartsWith("AscNet", StringComparison.Ordinal) == true);
 
-            // Every persisted model still speaks IMongoDatabase/IMongoCollection<T>; only the backend behind them
-            // changes, so a new provider never touches handlers or models.
-            databaseProvider = DatabaseProviderFactory.Resolve(config.Database.Provider);
+            // Every persisted model still speaks IMongoDatabase/IMongoCollection<T>; the SQLite backend implements
+            // that surface, so persistence code never names the storage engine.
             db = databaseProvider.Open(config.Database);
         }
 

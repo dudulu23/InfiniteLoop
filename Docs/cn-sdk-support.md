@@ -37,7 +37,7 @@ are created by account login; no SMS). `age` is the AscNet compatibility constan
 ```text
 python3 -m unittest test_run_steam.py test_proxy.py
 dotnet run --project AscNet.Test/AscNet.Test.csproj -- --cn-sdk-config-only
-dotnet run --project AscNet.Test/AscNet.Test.csproj -- --cn-sdk-login-only   # needs MongoDB; cleans up its accounts
+dotnet run --project AscNet.Test/AscNet.Test.csproj -- --cn-sdk-login-only   # cleans up its accounts
 ```
 
 ## Native launcher and patch (no proxy)

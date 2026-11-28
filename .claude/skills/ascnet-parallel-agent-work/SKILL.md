@@ -14,8 +14,8 @@ Never `git checkout`, `git reset`, `git restore` or `git stash` files other agen
 `AscNet.Test/Program.cs`, `AccountModule.cs`, `Player.cs`, `Types.cs`, `Resources/table/manifest.json`, `Docs/*`, `AGENTS.MD`: re-read immediately before editing, change only your lines, never rewrite the file. Prefer new partial files (`Program.<Feature>.cs`, `Player.<Feature>.cs`) and keep shared-file touches to one registration line.
 
 # Test databases
-Use a unique `Database.Name` per run in the test output `Configs/config.json`. The full run needs `ascnet_manual_full_<tag>`. Drop your databases afterwards.
-The config is read relative to the working directory: run `dotnet AscNet.Test.dll …` from `AscNet.Test/bin/Debug/net8.0` (or `dotnet run --project` from the repo root with that config in place). Running from elsewhere silently falls back to the default `asc_net` — the operator's real database.
+Use a unique `Database.Name` and `Database.Path` per run in the test output `Configs/config.json`. The full run needs `ascnet_manual_full_<tag>`. Delete your SQLite files afterwards.
+The config is read relative to the working directory: run `dotnet AscNet.Test.dll …` from `AscNet.Test/bin/Debug/net8.0` (or `dotnet run --project` from the repo root with that config in place). Running from elsewhere silently falls back to the default `asc_net` save — the operator's real data.
 
 # Flakiness
 `LoopbackSessionHarness` sessions are dropped after a 10 s idle timeout (`Session.ClientLoop`), so slow assertions between requests flake under full-suite load. Tests that call handlers directly and never write to the socket should start the harness with `startClientLoop: false`. Otherwise do slow work before opening the session or after reading the last packet; rerun the failing selector alone before blaming code.

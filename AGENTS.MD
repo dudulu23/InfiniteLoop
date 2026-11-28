@@ -1,6 +1,10 @@
 # AscNet Agent Guide
 
-AscNet is a research/private-server emulator for Punishing: Gray Raven. The runtime projects target .NET 8 and expect a local MongoDB instance; the legacy `AscNet.PcapParser` utility targets .NET Framework 4.8.1 and uses `packages.config`. Keep changes narrow and preserve existing behavior unless the task requires otherwise.
+AscNet is a research/private-server emulator for Punishing: Gray Raven. The runtime projects target .NET 8 and persist to a local SQLite file (no database server); the legacy `AscNet.PcapParser` utility targets .NET Framework 4.8.1 and uses `packages.config`. Keep changes narrow and preserve existing behavior unless the task requires otherwise.
+
+## Storage rule
+
+SQLite is the only storage backend. `AscNet.Common.Storage.Local` implements the `IMongoClient`/`IMongoDatabase`/`IMongoCollection<T>` surface over a single SQLite file, selected by `Configs/config.json` `Database.Path`, so persisted models and handlers never name a storage engine. Do not add a database server, a second backend, or a provider-selection setting; Mongo import/migration code has been removed.
 
 ## Non-negotiable protocol rule
 
@@ -55,9 +59,9 @@ For all game-protocol work:
 
 ## Build, run, and test
 
-When `nix` is available on x86_64-linux, use `nix develop` in this repo for server builds, tests, and the Windows launcher. The flake has no shell for other systems, including aarch64-darwin; use the prerequisites below there. Do not wrap those commands in `nix shell`. `.envrc` loads that shell through direnv and does not pass `--accept-flake-config`. The shell is nixos-unstable and provides the .NET 8 SDK, Python 3, mitmproxy, MongoDB, Rust 1.92, and the MinGW linker for `x86_64-pc-windows-gnu`.
+When `nix` is available on x86_64-linux, use `nix develop` in this repo for server builds, tests, and the Windows launcher. The flake has no shell for other systems, including aarch64-darwin; use the prerequisites below there. Do not wrap those commands in `nix shell`. `.envrc` loads that shell through direnv and does not pass `--accept-flake-config`. The shell is nixos-unstable and provides the .NET 8 SDK, Python 3, mitmproxy, Rust 1.92, and the MinGW linker for `x86_64-pc-windows-gnu`.
 
-Without Nix, the prerequisites are the .NET 8 SDK, MongoDB at `127.0.0.1:27017` (or `mongod` for the runner), Python 3.10+, and mitmproxy/mitmdump for bridge mode.
+Without Nix, the prerequisites are the .NET 8 SDK, Python 3.10+, and mitmproxy/mitmdump for bridge mode. No database server is needed: the server creates `Database.Path` (default `../save/asc_net.db`, i.e. the repo's `save/` folder) on first start.
 
 The launcher is a Windows program. `nix build` produces `result/AscNetLauncher.zip` (the seven-file archive the updater accepts). `nix build .#ascnet-launcher` produces `result/bin/ascnet-launcher.exe`. There is no Linux launcher build. From the dev shell, pass the Windows target explicitly. The shell does not set `CARGO_BUILD_TARGET`.
 
@@ -73,7 +77,7 @@ cargo build --manifest-path AscNet.Patch/Cargo.toml --target x86_64-pc-windows-g
 ```
 
 ```bash
-# Run the server after MongoDB is available
+# Run the server (it creates Database.Path, default asc_net.db)
 dotnet run --project AscNet/AscNet.csproj -- --urls http://127.0.0.1:8080
 
 # Build the main projects
@@ -86,9 +90,9 @@ dotnet build AscNet/AscNet.csproj
 # Run the compatibility harness
 dotnet run --project AscNet.Test/AscNet.Test.csproj
 
-# List bridge options or run with a managed local MongoDB
+# List bridge options or run the bridge with the local SQLite server
 python3 run_steam.py --help
-python3 run_steam.py --with-mongo
+python3 run_steam.py
 
 # Run Python bridge/proxy tests after Python changes
 python3 -m unittest test_run_steam.py test_proxy.py
@@ -105,7 +109,7 @@ Focused harness switches are defined in `AscNet.Test/Program.cs`; `Docs/developm
 - Surfaces left closed because a drop table, pity law, shop catalog, or mode table is missing are listed in `Docs/closed.md`. A `Reward.tsv` row that only shares an id is not that surface's contents. Do not invent members or rates the client does not describe. A labelled AscNet policy may open a pack when the item text already names the grant: printed chances stay as printed, and a tier with no published rates is an equal chance among the members that text describes. Put that policy in a TSV and record it in `Docs/closed.md`.
 - Keep nullable-reference handling compatible with the .NET 8 runtime projects, which enable nullable references and implicit usings; do not assume the legacy parser shares their framework or project conventions.
 - For protocol changes, test observable request/state-to-response behavior rather than implementation details. Include distinct-input coverage for any derived fields.
-- Do not commit packet captures of any kind. Also do not commit `.runtime/`, MongoDB files, proxy flow logs, `bin/`, `obj/`, client binaries, runtime logs, or captured credentials.
+- Do not commit packet captures of any kind. Also do not commit `.runtime/`, SQLite save files, proxy flow logs, `bin/`, `obj/`, client binaries, runtime logs, or captured credentials.
 - `launch-pgr-ascnet.sh` contains workstation-specific macOS/CrossOver paths; treat it as an example, not a portable default.
 
 ## Client dump and native research

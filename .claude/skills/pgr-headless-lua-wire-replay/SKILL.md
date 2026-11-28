@@ -7,7 +7,7 @@ description: Advanced. Use to replay real AscNet server packets through the orig
 Show that real server packets drive the actual PGR Lua mode entities, requests and callbacks. Not proof of native combat, attributes, movie playback or rendered UI. Needs the EN client dump at `../PGR_DATA/en/` (your own extraction, not in the repo).
 
 # Transcript
-- Isolated working dir, own MongoDB and ports, synthetic accounts. Reuse the production encrypted `PacketCodec` and real Login handler.
+- Isolated working dir, own SQLite save file and ports, synthetic accounts. Reuse the production encrypted `PacketCodec` and real Login handler.
 - Allocate every request (including Handshake fences) from ONE transport id counter; reuse an id only for intentional retransmission.
 - Emit the client request constructor's actual keys, not every property of a server DTO.
 - Keep pushes before and after responses in order; never rewrite recorded packets to match the client.

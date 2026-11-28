@@ -1,6 +1,6 @@
 """AscNet 控制台（服务端 / 客户端自动判定，PySide6）。
 
-服务端模式：AscNet + mitmproxy + MongoDB 状态、启停服务端与游戏、服务端日志。
+服务端模式：AscNet + mitmproxy 状态、启停服务端与游戏、服务端日志。
 客户端模式：本机代理、游戏进程、服务端连通性、证书、客户端游戏日志。
 """
 
@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -99,7 +100,6 @@ IS_SERVER = ROLE == "server"
 SERVER_IP_FILE = BASE / "server-ip.txt"
 CFG_FILE = BASE / "Resources" / "Configs" / "config.json"
 CLIENT_BRIDGE_SRV = BASE / "client-bridge" / "server.txt"
-START_PS1 = BASE / "start-game.ps1"
 SERVER_LOG = BASE / ".runtime" / "bridge.out.log"
 SERVER_ERR = BASE / ".runtime" / "bridge.err.log"
 PROXY_LOG = BASE / ".runtime" / "proxy-flows.log"
@@ -112,27 +112,12 @@ CLIENT_SRV_TXT = SERVER_IP_FILE if IS_SERVER else (BASE / "server.txt")
 CLIENT_TXT = BASE / "client.txt" if not IS_SERVER else (BASE / "client-bridge" / "client.txt")
 CERT_CER = BASE / "mitmproxy-ca-cert.cer" if not IS_SERVER else (BASE / "client-bridge" / "mitmproxy-ca-cert.cer")
 CERT_PEM = BASE / "mitmproxy-ca-cert.pem" if not IS_SERVER else (BASE / "client-bridge" / "mitmproxy-ca-cert.pem")
-PAC_FILE = BASE / "pgr-proxy.pac"
+PAC_FILE = (BASE / ".runtime" / "pgr-proxy.pac") if IS_SERVER else (BASE / "pgr-proxy.pac")
 PROXY_BACKUP = BASE / ".runtime" / "proxy-backup.json" if IS_SERVER else BASE / "proxy-backup.json"
 GAME_LOG_DIR = (
     Path(os.environ.get("USERPROFILE", ""))
     / "AppData" / "LocalLow" / "kurogame" / "战双帕弥什" / "log"
 )
-
-# MongoDB（服务端模式）
-MONGO_HOST = "127.0.0.1"
-MONGO_PORT = 27017
-MONGO_SERVICE = "MongoDB"
-MONGO_DBPATH = BASE / ".runtime" / "mongo"
-MONGO_LOG = BASE / ".runtime" / "mongod.log"
-
-# 服务端代码版本切换：local=本工作区（含本地改动），upstream=纯 origin/master。
-# 上游版单独检出在 InfiniteLoop/（.gitignore 已忽略的嵌套工作树），不碰本地工作区。
-UPSTREAM_DIR = BASE / "InfiniteLoop"
-VERSION_STATE = BASE / ".runtime" / "version-switch.json"
-VERSION_LOCAL = "local"
-VERSION_UPSTREAM = "upstream"
-VERSION_LABEL = {VERSION_LOCAL: "自制版", VERSION_UPSTREAM: "上游版"}
 
 # 本地资源镜像：开启后 config.tab 的 PrimaryCdns/SecondaryCdns 被改写成这台机器，
 # 客户端从本机 8090 下载/续装资源；关闭（默认）时客户端仍走官方 CDN。
@@ -259,8 +244,6 @@ def write_server_ip(ip: str) -> None:
             cfg["GameServer"]["Host"] = ip
             cfg["GameServer"].setdefault("Port", 2335)
             CFG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-        # 上游版有自己的一份 config.json，改 IP 时一起同步，否则切过去后客户端会连回 127.0.0.1。
-        sync_deployment_config(lambda _text: None)
     else:
         _replace_or_append(CLIENT_SRV_TXT, ip, IPV4_RE.match)
 
@@ -301,6 +284,13 @@ KILL_BRIDGE_PS = (
     "Where-Object { $_.CommandLine -like '*run_steam.py*' } | "
     "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 )
+
+# 提权停止用：结束游戏，再结束 AscNet / mitmdump / run_steam.py（代理由面板自己还原）。
+STOP_SCRIPT = """\
+taskkill /IM PGR.exe /F 2>$null
+taskkill /IM AscNet.exe /F 2>$null
+taskkill /IM mitmdump.exe /F 2>$null
+""" + KILL_BRIDGE_PS
 
 
 def _decode_console(data: bytes) -> str:
@@ -349,125 +339,6 @@ def kill_process_tree() -> list[str]:
         problems.append("AscNet.exe: 仍在运行（可能是权限不足）")
     return problems
 
-
-def mongo_service_state() -> str:
-    """系统里的 MongoDB 服务状态：running / stopped / absent。"""
-    try:
-        out = subprocess.run(
-            ["sc", "query", MONGO_SERVICE],
-            capture_output=True, text=True, timeout=5, creationflags=CREATE_NO_WINDOW,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return "absent"
-    text = (out.stdout or "") + (out.stderr or "")
-    if out.returncode != 0 or "1060" in text:
-        return "absent"
-    return "running" if "RUNNING" in text.upper() else "stopped"
-
-
-def _service_ctl(action: str) -> tuple[bool, str]:
-    try:
-        out = subprocess.run(
-            ["net", action, MONGO_SERVICE],
-            capture_output=True, text=True, timeout=60, creationflags=CREATE_NO_WINDOW,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return False, str(exc)
-    return out.returncode == 0, ((out.stdout or "") + (out.stderr or "")).strip()
-
-
-def wait_mongo(state_open: bool, timeout: float = 20.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if port_open(MONGO_HOST, MONGO_PORT) == state_open:
-            return True
-        time.sleep(0.4)
-    return port_open(MONGO_HOST, MONGO_PORT) == state_open
-
-
-def find_mongod() -> str | None:
-    """找 mongod.exe：MONGOD 环境变量 → PATH → MongoDB 安装目录里最新的版本。"""
-    candidates = [os.environ.get("MONGOD"), shutil.which("mongod")]
-    server_root = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "MongoDB" / "Server"
-    if server_root.is_dir():
-        candidates += [str(path) for path in sorted(server_root.glob("*/bin/mongod.exe"))]
-    for candidate in candidates:
-        if candidate and Path(candidate).exists():
-            return str(candidate)
-    return None
-
-
-def console_mongod_pids() -> list[int]:
-    """只挑 dbpath 指向本仓库 .runtime\\mongo 的 mongod，避免误杀系统服务或别人的实例。"""
-    script = (
-        "Get-CimInstance Win32_Process -Filter \"Name='mongod.exe'\" | "
-        "ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
-    )
-    try:
-        out = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-Command", script],
-            capture_output=True, text=True, timeout=10, creationflags=CREATE_NO_WINDOW,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-    target = str(MONGO_DBPATH).lower()
-    pids = []
-    for line in (out.stdout or "").splitlines():
-        pid_text, _, command = line.partition("|")
-        if target in command.lower() and pid_text.strip().isdigit():
-            pids.append(int(pid_text.strip()))
-    return pids
-
-
-def start_mongo() -> str:
-    if port_open(MONGO_HOST, MONGO_PORT):
-        return "数据库已在运行"
-    service = mongo_service_state()
-    if service == "stopped":
-        ok, detail = _service_ctl("start")
-        if ok and wait_mongo(True):
-            return "MongoDB 服务已启动"
-        # 装了服务就不要再起第二个实例：数据目录不同，会看起来像"玩家数据丢了"。
-        raise RuntimeError(
-            (detail or "net start MongoDB 失败")
-            + "\n启动系统服务需要管理员权限：请以管理员身份运行控制台，或在 services.msc 里启动。"
-        )
-    mongod = find_mongod()
-    if mongod is None:
-        raise RuntimeError("找不到 mongod.exe：请安装 MongoDB，或把 mongod 加入 PATH / 设置 MONGOD 环境变量。")
-    MONGO_DBPATH.mkdir(parents=True, exist_ok=True)
-    subprocess.Popen(
-        [
-            mongod, "--dbpath", str(MONGO_DBPATH), "--bind_ip", MONGO_HOST,
-            "--port", str(MONGO_PORT), "--logpath", str(MONGO_LOG), "--logappend", "--quiet",
-        ],
-        creationflags=CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    if not wait_mongo(True):
-        raise RuntimeError(f"mongod 已拉起，但 {MONGO_HOST}:{MONGO_PORT} 20 秒内未就绪，日志见 {MONGO_LOG}")
-    return f"数据库已启动（控制台 mongod，dbpath={MONGO_DBPATH}）"
-
-
-def stop_mongo() -> str:
-    if not port_open(MONGO_HOST, MONGO_PORT):
-        return "数据库本来就没在运行"
-    if mongo_service_state() == "running":
-        ok, detail = _service_ctl("stop")
-        if ok and wait_mongo(False):
-            return "MongoDB 服务已停止"
-        raise RuntimeError(
-            (detail or "net stop MongoDB 失败")
-            + "\n停止系统服务需要管理员权限：请以管理员身份运行控制台，或在 services.msc 里停止。"
-        )
-    pids = console_mongod_pids()
-    if not pids:
-        raise RuntimeError("27017 上的 mongod 不是控制台启动的，未做处理（避免误杀其它实例）。")
-    for pid in pids:
-        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=10,
-                       creationflags=CREATE_NO_WINDOW)
-    if not wait_mongo(False, 10.0):
-        raise RuntimeError("已请求结束 mongod，但 27017 仍在监听。")
-    return "数据库已停止（结束控制台 mongod PID " + ", ".join(map(str, pids)) + "）"
 
 
 def _reg_get(name: str):
@@ -535,6 +406,7 @@ def set_pac_proxy(hostport: str) -> None:
         '  return "DIRECT";\n'
         "}\n"
     ) % (hostport, json.dumps(PAC_SUFFIXES))
+    PAC_FILE.parent.mkdir(parents=True, exist_ok=True)
     PAC_FILE.write_text(pac, encoding="utf-8")
     _reg_set(AutoConfigURL="file:///" + str(PAC_FILE).replace("\\", "/"), ProxyEnable=0)
 
@@ -609,24 +481,6 @@ def _read_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def active_version() -> str:
-    """当前选中的服务端代码版本：local=本工作区（含本地改动），upstream=纯 origin/master。"""
-    active = _read_json(VERSION_STATE).get("active")
-    return VERSION_UPSTREAM if active == VERSION_UPSTREAM else VERSION_LOCAL
-
-
-def save_active_version(version: str) -> None:
-    VERSION_STATE.parent.mkdir(parents=True, exist_ok=True)
-    VERSION_STATE.write_text(
-        json.dumps({"active": version}, ensure_ascii=False, indent=2), encoding="utf-8",
-    )
-
-
-def active_root() -> Path:
-    """服务端代码根目录，即 run_steam.py 所在目录。"""
-    return UPSTREAM_DIR if active_version() == VERSION_UPSTREAM else BASE
-
-
 def _tool(name: str) -> str | None:
     found = shutil.which(name)
     # WindowsApps 里的是应用商店别名，跑起来只会弹商店，不算可用工具。
@@ -642,128 +496,6 @@ def _clean_env() -> dict:
     env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
     env["DOTNET_NOLOGO"] = "1"
     return env
-
-
-def _run(argv: list[str], cwd: Path, log) -> tuple[bool, str]:
-    """跑外部命令，输出逐行喂给 log；返回 (是否成功, 末尾输出)。"""
-    try:
-        proc = subprocess.Popen(
-            argv, cwd=str(cwd), env=_clean_env(),
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace",
-            creationflags=CREATE_NO_WINDOW,
-        )
-    except OSError as exc:
-        return False, f"{argv[0]} 启动失败：{exc}"
-    lines: list[str] = []
-    code = -1
-    try:
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            text = line.rstrip()
-            if not text:
-                continue
-            lines.append(text)
-            log(text + "\n")
-        code = proc.wait()
-    finally:
-        if proc.stdout:
-            proc.stdout.close()
-    return code == 0, "\n".join(lines[-8:])
-
-
-def _run_brief(argv: list[str], cwd: Path, timeout: float) -> tuple[bool, str]:
-    """跑一个不需要实时日志的命令（git fetch 之类）；超时直接杀掉，避免挂住界面。"""
-    try:
-        done = subprocess.run(
-            argv, cwd=str(cwd), env=_clean_env(), capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=timeout,
-            creationflags=CREATE_NO_WINDOW,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return False, str(exc)
-    return done.returncode == 0, ((done.stdout or "") + (done.stderr or "")).strip()
-
-
-def sync_deployment_config(log) -> None:
-    """把本工作区 config.json 的 GameServer.Host/Port 带进上游工作树。
-
-    只覆盖这两项部署配置（局域网 IP / 端口），上游的代码与数据仍然保持 origin/master 原样。
-    """
-    upstream_cfg = UPSTREAM_DIR / "Resources" / "Configs" / "config.json"
-    if not upstream_cfg.exists():
-        return
-    server = _read_json(CFG_FILE).get("GameServer")
-    if not isinstance(server, dict) or not server:
-        return
-    cfg = _read_json(upstream_cfg)
-    cfg["GameServer"] = {"Host": server.get("Host", ""), "Port": server.get("Port", 2335)}
-    upstream_cfg.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    log(f"[版本] 已同步部署配置 GameServer={cfg['GameServer']}\n")
-
-
-def fetch_upstream(log) -> None:
-    git = _tool("git")
-    if git is None:
-        log("[版本] 找不到 git.exe，跳过拉取，直接用本地已有的 origin/master\n")
-        return
-    log("[版本] git fetch origin master\n")
-    ok, out = _run_brief([git, "fetch", "--no-tags", "origin", "master"], BASE, 180)
-    if ok:
-        log("[版本] 拉取完成\n")
-    else:
-        tail = out.splitlines()[-1] if out else "未知错误"
-        log(f"[版本] 拉取失败，继续使用本地已有的 origin/master：{tail}\n")
-
-
-def ensure_upstream_tree(log) -> tuple[bool, str]:
-    """把 InfiniteLoop/ 准备成 origin/master 的干净检出；已存在则硬重置。"""
-    git = _tool("git")
-    if git is None:
-        return False, "找不到 git.exe，无法检出上游代码"
-    if (UPSTREAM_DIR / ".git").exists():
-        log(f"[版本] 重置上游工作树 {UPSTREAM_DIR}\n")
-        ok, out = _run([git, "-C", str(UPSTREAM_DIR), "reset", "--hard", "origin/master"], BASE, log)
-        return (True, "") if ok else (False, f"重置上游工作树失败：\n{out}")
-    if UPSTREAM_DIR.exists() and any(UPSTREAM_DIR.iterdir()):
-        return False, f"{UPSTREAM_DIR} 已存在且不是 git 工作树，请手动清理后重试"
-    # 目录被手工删掉时 worktree 记录还在，先 prune 再 add，否则会报 already registered。
-    _run_brief([git, "worktree", "prune"], BASE, 30)
-    log(f"[版本] 创建上游工作树 {UPSTREAM_DIR}\n")
-    ok, out = _run(
-        [git, "worktree", "add", "--detach", "--quiet", str(UPSTREAM_DIR), "origin/master"], BASE, log,
-    )
-    return (True, "") if ok else (False, f"git worktree add 失败：\n{out}")
-
-
-def build_version(root: Path, log) -> tuple[bool, str]:
-    dotnet = _tool("dotnet")
-    if dotnet is None:
-        return False, "找不到 dotnet.exe，需要安装 .NET 8 SDK"
-    project = root / "AscNet" / "AscNet.csproj"
-    if not project.exists():
-        return False, f"找不到 {project}"
-    log(f"[版本] 编译 {project}\n")
-    ok, out = _run([dotnet, "build", str(project), "--nologo", "-v", "m"], root, log)
-    return (True, "编译通过") if ok else (False, f"编译失败：\n{out}")
-
-
-def switch_version(target: str, log) -> tuple[bool, str]:
-    """切换服务端代码版本并编译目标树；失败时不改变已保存的当前版本。"""
-    if target == VERSION_UPSTREAM:
-        fetch_upstream(log)
-        ok, message = ensure_upstream_tree(log)
-        if not ok:
-            return False, message
-        sync_deployment_config(log)
-    else:
-        log(f"[版本] 使用本工作区 {BASE}（含本地改动）\n")
-    root = UPSTREAM_DIR if target == VERSION_UPSTREAM else BASE
-    ok, message = build_version(root, log)
-    if not ok:
-        return False, message
-    save_active_version(target)
-    return True, f"已切换到{VERSION_LABEL[target]}，点「一键启动」用新版本开服"
 
 
 # ---------------------------------------------------------------- 本地资源镜像
@@ -814,6 +546,75 @@ def format_size(num: int) -> str:
             return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
         size /= 1024
     return f"{size:.1f} TB"
+
+
+DB_DEFAULT = "../save/asc_net.db"
+
+
+def server_db_path() -> Path:
+    """服务端 config.json 的 Database.Path；相对路径按 Resources 目录解析。"""
+    database = _read_json(CFG_FILE).get("Database")
+    value = database.get("Path") if isinstance(database, dict) else None
+    path = Path(str(value)) if value else Path(DB_DEFAULT)
+    return path if path.is_absolute() else (CFG_FILE.parent.parent / path).resolve()
+
+
+def write_server_db_path(path: Path) -> None:
+    """把 Database.Path 写回服务端 config.json（能落到 Resources 下就写相对路径）。"""
+    data = _read_json(CFG_FILE)
+    database = data.get("Database")
+    if not isinstance(database, dict):
+        database = {}
+    database.setdefault("Name", "asc_net")
+    # 默认 ../save/asc_net.db，配置文件保持可提交。
+    try:
+        database["Path"] = os.path.relpath(path, CFG_FILE.parent.parent).replace("\\", "/")
+    except ValueError:
+        database["Path"] = str(path)
+    data["Database"] = database
+    CFG_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def db_stats(path: Path) -> tuple[list[tuple[str, int]], str]:
+    """只读打开数据库，返回每个集合的文档数；失败时返回原因。"""
+    if not path.exists():
+        return [], "数据库文件还不存在（首次启动后会创建）"
+    try:
+        connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=1.0)
+        try:
+            rows = connection.execute(
+                "SELECT collection, COUNT(*) FROM documents GROUP BY collection ORDER BY collection"
+            ).fetchall()
+        finally:
+            connection.close()
+        return [(str(name), int(count)) for name, count in rows], ""
+    except sqlite3.Error as exc:
+        return [], str(exc)
+
+
+def checkpoint_db(path: Path) -> str:
+    """把 WAL 合并回主库文件：否则只拷 asc_net.db 会得到一个“空存档”（数据还在 -wal 里）。"""
+    if not path.exists():
+        return ""
+    try:
+        connection = sqlite3.connect(path)
+        try:
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            connection.commit()
+        finally:
+            connection.close()
+        return ""
+    except sqlite3.Error as exc:
+        return str(exc)
+
+
+def db_player_count(path: Path) -> tuple[int, int]:
+    rows, error = db_stats(path)
+    if error:
+        return 0, 0
+    players = sum(count for name, count in rows if name.endswith("/players"))
+    accounts = sum(count for name, count in rows if name.endswith("/accounts"))
+    return players, accounts
 
 
 def dir_stats(path: Path) -> tuple[int, float | None]:
@@ -1016,7 +817,6 @@ def stop_mirror() -> tuple[bool, str]:
 class Bridge(QObject):
     status = Signal(dict)
     log = Signal(str)
-    version_switched = Signal(bool, str)
     fetch_done = Signal(bool, str)
     apk_done = Signal(bool, str)
 
@@ -1031,7 +831,6 @@ class MainWindow(QMainWindow):
         self.bridge = Bridge()
         self.bridge.status.connect(self.on_status)
         self.bridge.log.connect(self.append_log)
-        self.bridge.version_switched.connect(self.on_version_switched)
         self.bridge.fetch_done.connect(self.on_fetch_done)
         self.bridge.apk_done.connect(self.on_apk_done)
 
@@ -1040,11 +839,14 @@ class MainWindow(QMainWindow):
         self._log_file: Path | None = None
         self._fetch_proc: subprocess.Popen | None = None
         self._apk_proc: subprocess.Popen | None = None
+        # 「一键启动」先起服务端与代理，等端口就绪后再拉起游戏（以前由 start-game.ps1 负责）。
+        self._pending_auto_game = False
 
         self._build_ui()
         self._apply_style()
-        self._apply_version_label()
         self._apply_mirror_label()
+        if IS_SERVER:
+            self.refresh_db_stats()
 
         threading.Thread(target=self._poll_status, daemon=True).start()
         threading.Thread(target=self._poll_log, daemon=True).start()
@@ -1064,8 +866,9 @@ class MainWindow(QMainWindow):
             ("primary", "服务端 8080/2335" if IS_SERVER else "服务端连通"),
             ("proxy", "系统代理"),
             ("game", "游戏进程"),
-            ("aux", "MongoDB 27017" if IS_SERVER else "mitmproxy 证书"),
         ]
+        if not IS_SERVER:
+            titles.append(("aux", "mitmproxy 证书"))
         if IS_SERVER:
             titles.insert(1, ("mirror", "本地镜像 8090"))
         for key, title in titles:
@@ -1101,8 +904,6 @@ class MainWindow(QMainWindow):
         self._add_button(switches, "proxy_toggle", "关闭代理", self.action_toggle_proxy)
         if IS_SERVER:
             self._add_button(switches, "mirror_toggle", "开启本地镜像", self.action_toggle_mirror)
-            self._add_button(switches, "db_toggle", "关闭数据库", self.action_toggle_database)
-            self._add_button(switches, "version_toggle", "切换版本", self.action_toggle_version)
             self._add_button(switches, "archive_log", "归档日志", self.action_archive_log)
             self._add_button(switches, "build_apk", "打包 APK", self.action_build_apk)
         switches.addStretch(1)
@@ -1161,6 +962,32 @@ class MainWindow(QMainWindow):
         exe_row.addWidget(self._make_button("浏览", self.action_browse_exe))
         exe_row.addWidget(self._make_button("保存路径", self.action_save_exe, "primary"))
         layout.addLayout(exe_row)
+
+        if IS_SERVER:
+            db_row = QHBoxLayout()
+            db_row.setSpacing(8)
+            db_label = QLabel("SQLite 存档")
+            db_label.setObjectName("hint")
+            db_row.addWidget(db_label)
+            self.db_edit = QLineEdit(str(server_db_path()))
+            db_row.addWidget(self.db_edit, 1)
+            db_row.addWidget(self._make_button("浏览", self.action_browse_db))
+            db_row.addWidget(self._make_button("打开目录", self.action_open_db_dir))
+            db_row.addWidget(self._make_button("应用路径", self.action_apply_db_path, "primary"))
+            layout.addLayout(db_row)
+
+            db_ops = QHBoxLayout()
+            db_ops.setSpacing(8)
+            self._add_button(db_ops, "new_db", "新建空库", self.action_new_db)
+            self._add_button(db_ops, "merge_wal", "合并 WAL", self._checkpoint_current_db)
+            self._add_button(db_ops, "export_save", "导出存档", self.action_export_save)
+            self._add_button(db_ops, "import_save", "载入存档", self.action_import_save)
+            self._add_button(db_ops, "refresh_db", "刷新统计", self.refresh_db_stats)
+            self.lbl_db_stats = QLabel("统计：-")
+            self.lbl_db_stats.setObjectName("hint")
+            self.lbl_db_stats.setWordWrap(True)
+            db_ops.addWidget(self.lbl_db_stats, 1)
+            layout.addLayout(db_ops)
 
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
@@ -1270,7 +1097,8 @@ class MainWindow(QMainWindow):
                 }
                 if IS_SERVER:
                     data["server_up"] = port_open(ip, 8080) and bool(process_running("AscNet.exe"))
-                    data["mongo_up"] = port_open("127.0.0.1", 27017)
+                    # 「一键启动」要等 2335/8081 也起来再拉游戏，否则客户端会先连空端口。
+                    data["ready"] = data["server_up"] and port_open(ip, 2335) and port_open(ip, 8081)
                     # 8090 探测和镜像目录统计都放在轮询线程里跑，别让它们卡住界面。
                     state = mirror_state()
                     mirror_up = mirror_running()
@@ -1303,8 +1131,6 @@ class MainWindow(QMainWindow):
                 paint("primary", f"运行中\n{data['ip']}", "#15803d")
             else:
                 paint("primary", f"已停止\n{data['ip']}", "#dc2626")
-            paint("aux", "运行中" if data["mongo_up"] else "未运行",
-                  "#15803d" if data["mongo_up"] else "#dc2626")
             mirror = data["mirror"]
             if mirror["up"]:
                 head = "运行中"
@@ -1322,6 +1148,13 @@ class MainWindow(QMainWindow):
                 f"{head}<br><span style='font-size:11px;color:#6b7280'>{detail}</span>",
                 "#15803d" if mirror["up"] else "#dc2626",
             )
+            if self._pending_auto_game and data["ready"]:
+                self._pending_auto_game = False
+                if process_running("PGR.exe"):
+                    self.append_log("[游戏] 检测到游戏已在运行，跳过自动启动\n")
+                else:
+                    self.append_log("[游戏] 服务端与代理已就绪，启动游戏\n")
+                    self.action_start_game()
         else:
             if data["server_up"]:
                 paint("primary", f"正常\n{data['ip']}", "#15803d")
@@ -1335,7 +1168,6 @@ class MainWindow(QMainWindow):
         paint("proxy", proxy, "#2563eb" if proxy != "直连" else "#b45309")
         self.buttons["proxy_toggle"].setText("关闭代理" if proxy != "直连" else "开启代理")
         if IS_SERVER:
-            self.buttons["db_toggle"].setText("关闭数据库" if data["mongo_up"] else "开启数据库")
             self._apply_mirror_label(data["mirror"]["up"])
 
         pids = data["game_pids"]
@@ -1428,120 +1260,35 @@ class MainWindow(QMainWindow):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
 
-    def _popen_logged(self, args: list[str], cwd: Path | None = None, env: dict | None = None) -> None:
-        """跑一个会打印结果的命令，把输出接进日志面板（否则失败信息全被丢掉）。"""
-        try:
-            proc = subprocess.Popen(
-                args, cwd=str(cwd) if cwd else None, env=env,
-                creationflags=CREATE_NO_WINDOW,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace",
-            )
-        except OSError as exc:
-            self.append_log(f"[命令] {args[0]} 启动失败：{exc}\n")
-            return
-
-        def pump() -> None:
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                if line.strip():
-                    self.bridge.log.emit(line if line.endswith("\n") else line + "\n")
-            proc.wait()
-
-        threading.Thread(target=pump, daemon=True).start()
-
     def action_start_all(self) -> None:
-        if not START_PS1.exists():
-            QMessageBox.warning(self, "AscNet", "找不到 start-game.ps1")
-            return
-        root = active_root()
-        if not (root / "run_steam.py").exists():
+        """一键启动：服务端整链 → 系统代理 → 游戏。"""
+        if not (BASE / "run_steam.py").exists():
             QMessageBox.warning(
                 self, "AscNet",
-                f"{VERSION_LABEL[active_version()]}的代码目录还不完整：\n{root}\n\n"
-                "请先点「切到上游版」完成检出与编译。",
+                f"找不到 {BASE / 'run_steam.py'}，代码目录不完整。",
             )
             return
-        # start-game.ps1 拉起的 python 继承这份环境：开启本地镜像时客户端资源走本机。
-        self._popen([
-            "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-            "-File", str(START_PS1), "-ServerRoot", str(root),
-        ], env=self._mirror_env(self._ensure_mirror()))
+        ip = read_server_ip()
+        self.action_start_server()
+        try:
+            enable_proxy(f"{ip}:8081")
+        except Exception as exc:
+            QMessageBox.critical(self, "AscNet", f"设置代理失败: {exc}")
+            return
+        self.append_log(f"[代理] 已开启，游戏域名走 {ip}:8081；服务端就绪后自动启动游戏\n")
+        self._pending_auto_game = True
 
     def action_stop_all(self) -> None:
-        if not START_PS1.exists():
-            QMessageBox.warning(self, "AscNet", "找不到 start-game.ps1")
-            return
-        # 用带日志的版本：start-game.ps1 -Restore 若因权限失败，输出会直接显示在日志面板。
-        self._popen_logged([
-            "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-            "-File", str(START_PS1), "-Restore",
-        ])
-
-    # ---------- 版本切换 ----------
-    def _apply_version_label(self) -> None:
-        if not IS_SERVER:
-            return
-        version = active_version()
-        self.buttons["version_toggle"].setText(
-            "切到上游版" if version == VERSION_LOCAL else "切到自制版"
-        )
-        self.setWindowTitle(f"{APP_TITLE} - 服务端 · {VERSION_LABEL[version]}")
-
-    def action_toggle_version(self) -> None:
-        current = active_version()
-        target = VERSION_UPSTREAM if current == VERSION_LOCAL else VERSION_LOCAL
-        root = UPSTREAM_DIR if target == VERSION_UPSTREAM else BASE
-        detail = (
-            f"当前：{VERSION_LABEL[current]}\n"
-            f"目标：{VERSION_LABEL[target]}\n"
-            f"代码目录：{root}\n\n"
-            "切换会先停止服务端与代理，再编译目标代码；完成后需要重新「一键启动」，"
-            "游戏客户端也要重启才会连上新服务端。\n\n"
-            "上游版是纯 origin/master，不含本地兼容补丁（CN 登录兜底、任务过滤、代理域名、"
-            "免费体力、本地卡池/商店数据等），CN 客户端可能卡登录或 loading；两版共用同一个 "
-            "MongoDB，上游版可能不认识本地新增的数据。"
-        )
-        if target == VERSION_UPSTREAM:
-            detail += "\n\n本地工作区的改动不会被触碰：上游代码单独检出在 InfiniteLoop\\ 里。"
-        answer = QMessageBox.question(self, "切换服务端版本", detail)
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        self.buttons["version_toggle"].setEnabled(False)
-        self.append_log(f"[版本] 开始切换到{VERSION_LABEL[target]} ...\n")
-        threading.Thread(target=self._switch_version_worker, args=(target,), daemon=True).start()
-
-    def _switch_version_worker(self, target: str) -> None:
-        def log(text: str) -> None:
-            self.bridge.log.emit(text)
-
+        """一键停止：游戏 → 服务端整链 → 还原系统代理（面板自己完成，不依赖 start-game.ps1）。"""
+        self._pending_auto_game = False
+        self._popen(["taskkill", "/IM", "PGR.exe", "/F"])
+        self.action_stop_server()
         try:
-            ok, message = self._stop_chain_blocking()
-            if ok:
-                ok, message = switch_version(target, log)
-        except Exception as exc:  # 线程里抛异常会静默消失，兜住并回报
-            ok, message = False, f"切换失败：{exc}"
-        log(f"[版本] {message}\n")
-        self.bridge.version_switched.emit(ok, message)
-
-    def _stop_chain_blocking(self) -> tuple[bool, str]:
-        """同步停掉 run_steam.py 整链；要等 AscNet.exe 退出，否则编译时 dll 被占用。"""
-        kill_process_tree()
-        deadline = time.time() + 20
-        while time.time() < deadline and process_running("AscNet.exe"):
-            time.sleep(0.5)
-        if process_running("AscNet.exe"):
-            return False, (
-                "服务端仍在运行（可能以管理员身份启动，普通权限结束不了），切换已取消；"
-                "请先「停止服务端」或提权后再切"
-            )
-        return True, ""
-
-    def on_version_switched(self, ok: bool, message: str) -> None:
-        self.buttons["version_toggle"].setEnabled(True)
-        self._apply_version_label()
-        if not ok:
-            QMessageBox.critical(self, "切换失败", message)
+            disable_proxy()
+        except Exception as exc:
+            self.append_log(f"[代理] 还原失败：{exc}\n")
+            return
+        self.append_log("[代理] 已还原系统代理\n")
 
     def action_start_server(self) -> None:
         python = running_python()
@@ -1551,14 +1298,10 @@ class MainWindow(QMainWindow):
                 "找不到 python.exe，无法启动服务端。\n请安装 Python 3.10+ 并加入 PATH。",
             )
             return
-        root = active_root()
+        root = BASE
         script = root / "run_steam.py"
         if not script.exists():
-            QMessageBox.warning(
-                self, "AscNet",
-                f"{VERSION_LABEL[active_version()]}的代码目录还不完整：\n{root}\n\n"
-                "请先点「切到上游版」完成检出与编译。",
-            )
+            QMessageBox.warning(self, "AscNet", f"找不到 {script}，代码目录不完整。")
             return
         ip = read_server_ip()
         # 开启本地镜像时把 ASCNET_CDN_MIRROR 带进 mitmproxy，config.tab 的 CDN 行才会改写；
@@ -1578,10 +1321,8 @@ class MainWindow(QMainWindow):
         with open(SERVER_LOG, "ab", buffering=0) as out, open(SERVER_ERR, "ab", buffering=0) as err:
             subprocess.Popen(
                 [
-                    # 日志/Mongo 目录固定用本仓库的 .runtime：两个版本共用同一套数据和日志，
-                    # 只有服务端代码来自 active_root()。
-                    python, str(script), "--with-mongo",
-                    "--mongo-dbpath", str(MONGO_DBPATH),
+                    # 日志统一落在本仓库 .runtime，和面板跟随的日志文件一致。
+                    python, str(script),
                     "--sdk-url", f"http://{ip}:8080",
                     "--proxy-host", "0.0.0.0", "--proxy-port", "8081",
                     "--client-dir", r"C:\Program Files\Punishing Gray Raven",
@@ -1594,6 +1335,7 @@ class MainWindow(QMainWindow):
             )
 
     def action_stop_server(self) -> None:
+        self._pending_auto_game = False
         problems = kill_process_tree()
         if not problems:
             self.append_log("[服务端] 已停止 AscNet / mitmdump / run_steam.py\n")
@@ -1611,14 +1353,13 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        if START_PS1.exists():
-            # -Restore 会顺带停游戏、停整链并还原系统代理，正是「停止」的语义。
-            command = (
-                "Start-Process -FilePath powershell.exe -ArgumentList "
-                f"'-NoProfile','-ExecutionPolicy','Bypass','-File','{START_PS1}','-Restore' -Verb RunAs"
-            )
-        else:
-            command = "Start-Process -FilePath taskkill -ArgumentList '/IM','AscNet.exe','/F' -Verb RunAs"
+        script = BASE / ".runtime" / "stop-ascnet.ps1"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(STOP_SCRIPT, encoding="utf-8-sig")
+        command = (
+            "Start-Process -FilePath powershell.exe -ArgumentList "
+            f"'-NoProfile','-ExecutionPolicy','Bypass','-File','{script}' -Verb RunAs"
+        )
         self._popen(["powershell.exe", "-NoProfile", "-Command", command])
 
     def _game_env(self) -> dict:
@@ -1656,16 +1397,6 @@ class MainWindow(QMainWindow):
             disable_proxy()
         except Exception as exc:
             QMessageBox.warning(self, "AscNet", f"恢复代理失败: {exc}")
-
-    def action_toggle_database(self) -> None:
-        """开/关本地 MongoDB：优先系统服务，非管理员时用控制台自己的 mongod 进程。"""
-        running = port_open(MONGO_HOST, MONGO_PORT)
-        try:
-            message = stop_mongo() if running else start_mongo()
-        except Exception as exc:
-            QMessageBox.critical(self, "AscNet", f"{'关闭' if running else '启动'}数据库失败：{exc}")
-            return
-        self.append_log(f"[数据库] {message}\n")
 
     def action_toggle_proxy(self) -> None:
         """手动开/关系统代理，不用先启停服务端或游戏。"""
@@ -2025,6 +1756,180 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "AscNet", f"写入失败: {exc}")
             return
         QMessageBox.information(self, "AscNet", f"已保存游戏路径:\n{path}")
+
+    # ---------- SQLite 存档 ----------
+    def _db_target(self) -> Path:
+        return Path(self.db_edit.text()).expanduser().resolve()
+
+    def action_browse_db(self) -> None:
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "选择 SQLite 数据库文件", str(server_db_path()), "SQLite (*.db *.sqlite);;所有文件 (*)"
+        )
+        if chosen:
+            self.db_edit.setText(str(Path(chosen).expanduser().resolve()))
+
+    def action_open_db_dir(self) -> None:
+        target = self._db_target().parent
+        target.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(target))  # noqa: S606 - 桌面面板打开资源管理器
+
+    def action_apply_db_path(self) -> None:
+        target = self._db_target()
+        try:
+            write_server_db_path(target)
+        except OSError as exc:
+            QMessageBox.critical(self, "AscNet", f"写入 config.json 失败：{exc}")
+            return
+        self.db_edit.setText(str(server_db_path()))
+        self.refresh_db_stats()
+        QMessageBox.information(self, "AscNet", f"已写入 Database.Path：\n{target}\n\n重启服务端后生效。")
+
+    def action_new_db(self) -> None:
+        target = self._db_target()
+        if target.exists():
+            answer = QMessageBox.question(
+                self, "AscNet",
+                f"删除并重建空库？\n{target}\n\n这会清空该文件里的全部存档。",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            if process_running("AscNet.exe"):
+                QMessageBox.warning(self, "AscNet", "先停止服务端再重建空库。")
+                return
+            for suffix in ("", "-wal", "-shm"):
+                extra = Path(str(target) + suffix)
+                if extra.exists():
+                    try:
+                        extra.unlink()
+                    except OSError as exc:
+                        QMessageBox.warning(self, "AscNet", f"无法删除 {extra.name}：\n{exc}")
+                        return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            sqlite3.connect(target).close()
+        except sqlite3.Error as exc:
+            QMessageBox.warning(self, "AscNet", f"创建失败：\n{exc}")
+            return
+        self.append_log(f"[数据库] 已新建空库：{target}\n")
+        self.refresh_db_stats()
+
+    def action_export_save(self) -> None:
+        """把当前库（合并 WAL 后）另存一份，便于备份或拷到手机。"""
+        source = self._db_target()
+        if not source.exists():
+            QMessageBox.warning(self, "AscNet", f"找不到数据库文件：\n{source}")
+            return
+        error = checkpoint_db(source)
+        if error:
+            QMessageBox.warning(self, "AscNet", f"合并 WAL 失败：\n{error}")
+            return
+
+        default = source.with_name(f"{source.stem}-{time.strftime('%Y%m%d-%H%M%S')}{source.suffix}")
+        chosen, _ = QFileDialog.getSaveFileName(self, "导出存档", str(default), "SQLite 数据库 (*.db)")
+        if not chosen:
+            return
+
+        target = Path(chosen)
+        try:
+            if target.exists():
+                target.unlink()
+            shutil.copy2(source, target)
+            for suffix in ("-wal", "-shm"):
+                leftover = Path(str(target) + suffix)
+                if leftover.exists():
+                    leftover.unlink()
+        except OSError as exc:
+            QMessageBox.warning(self, "AscNet", f"导出失败：\n{exc}")
+            return
+
+        players, accounts = db_player_count(target)
+        self.append_log(f"[存档] 已导出到 {target}（玩家 {players} / 账户 {accounts}）\n")
+        QMessageBox.information(self, "AscNet", f"已导出：\n{target}\n\n玩家 {players} / 账户 {accounts}")
+
+    def action_import_save(self) -> None:
+        """用选中的 .db 覆盖当前库；必须先停服，否则内存数据会写回旧库。"""
+        if process_running("AscNet.exe"):
+            answer = QMessageBox.question(
+                self, "AscNet",
+                "载入存档前必须先停止服务端，否则内存里的旧数据会在下次写库时覆盖导入结果。\n现在停止并载入？",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self.action_stop_server()
+            deadline = time.time() + 20
+            while time.time() < deadline and process_running("AscNet.exe"):
+                time.sleep(0.5)
+            if process_running("AscNet.exe"):
+                QMessageBox.warning(self, "AscNet", "服务端还没停下来，已取消载入。")
+                return
+
+        source_name, _ = QFileDialog.getOpenFileName(
+            self, "选择要载入的存档", str(self._db_target().parent), "SQLite 数据库 (*.db)"
+        )
+        if not source_name:
+            return
+
+        source = Path(source_name).expanduser().resolve()
+        target = self._db_target()
+        if source == target:
+            QMessageBox.information(self, "AscNet", "选中的就是当前数据库，无需载入。")
+            return
+
+        players, accounts = db_player_count(source)
+        answer = QMessageBox.question(
+            self, "AscNet",
+            f"用这个文件覆盖当前数据库？\n\n来源：{source}\n（玩家 {players} / 账户 {accounts}）\n\n"
+            f"目标：{target}\n\n当前库的内容会被删除。",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            for suffix in ("", "-wal", "-shm"):
+                leftover = Path(str(target) + suffix)
+                if leftover.exists():
+                    leftover.unlink()
+            shutil.copy2(source, target)
+        except OSError as exc:
+            QMessageBox.warning(self, "AscNet", f"载入失败：\n{exc}")
+            return
+
+        self.append_log(f"[存档] 已载入 {source} -> {target}\n")
+        self.refresh_db_stats()
+
+    def _checkpoint_current_db(self) -> None:
+        """把 WAL 合并回 .db，保证这个文件单独拷走就是完整存档。"""
+        target = self._db_target()
+        error = checkpoint_db(target)
+        if error:
+            self.append_log(f"[数据库] checkpoint 失败：{error}\n")
+        else:
+            size = target.stat().st_size if target.exists() else 0
+            self.append_log(f"[数据库] 已合并 WAL，{target.name} = {format_size(size)}\n")
+        self.refresh_db_stats()
+
+    def refresh_db_stats(self) -> None:
+        if not IS_SERVER:
+            return
+        target = self._db_target()
+        rows, error = db_stats(target)
+        exists = target.exists()
+        size = format_size(target.stat().st_size) if exists else "-"
+
+        if error:
+            if "no such table" in error:
+                self.lbl_db_stats.setText(f"统计：空库，服务端启动后自动建表（文件 {size}）")
+            else:
+                self.lbl_db_stats.setText(f"统计：{error}（文件 {size}）")
+            return
+
+        total = sum(count for _, count in rows)
+        detail = "；".join(f"{name.split('/', 1)[-1]} {count}" for name, count in rows[:8]) or "还没有文档"
+        players = sum(count for name, count in rows if name.endswith("/players"))
+        accounts = sum(count for name, count in rows if name.endswith("/accounts"))
+        self.lbl_db_stats.setText(
+            f"玩家 {players}｜账户 {accounts}｜共 {len(rows)} 个集合 / {total} 个文档（文件 {size}） · {detail}"
+        )
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._alive = False

@@ -1,6 +1,6 @@
 ---
 name: ascnet-stateful-handler-benchmarks
-description: Use to benchmark an AscNet login or gameplay handler before/after a change with frozen BSON fixtures, an isolated MongoDB and real socket responses.
+description: Use to benchmark an AscNet login or gameplay handler before/after a change with frozen BSON fixtures, an isolated SQLite save and real socket responses.
 ---
 
 # Goal
@@ -8,15 +8,15 @@ Time a real handler without contaminating the baseline, touching live accounts, 
 
 # Isolate
 - Before editing runtime code, copy the built test assemblies/deps to a temp baseline dir (no tables, Configs, Data, .runtime).
-- Temp resource cwd with symlinks to authoritative resources and its OWN `Configs/config.json`; private `mongod` on an unused port, unique database name. Never the live database.
+- Temp resource cwd with symlinks to authoritative resources and its OWN `Configs/config.json`; a private `Database.Path` and unique database name. Never the live save.
 - A throwaway net8 probe references the preserved DLLs directly (plain assembly references + Microsoft.AspNetCore.App), not ProjectReferences, which rebuild and contaminate the baseline. Swap rebuilt DLLs in only for the "after" run.
-- Set the cwd before `Common` initializes; assert `Common.config`, the database namespace and the Mongo endpoint before any fixture write. Same build configuration and logging for before/after.
+- Set the cwd before `Common` initializes; assert `Common.config`, the database namespace and the SQLite `Path` before any fixture write. Same build configuration and logging for before/after.
 
 # Fixtures
 - `AscNet.Test.Program` has `CreateDrawCompatibilityCharacter/Player/Inventory`, `CreateLoginAccountCompatibilityStage` and `LoopbackSessionHarness`; re-read their signatures, they change.
 - Pick ownable characters from tables (`Character.IsOwnableCharacter`), create via `AddCharacter`; don't fabricate maxima.
 - Freeze Player/Character/Inventory/Stage as BSON ONCE with the baseline binary; assign non-empty synthetic ObjectIds before serializing. Restore from BSON outside each timed sample (normalizers mutate).
-- Real isolated Mongo collections for `FromUid`/full login; recording proxies can't run the aggregate/LINQ queries.
+- Real isolated SQLite collections for `FromUid`/full login; recording proxies can't run the aggregate/LINQ queries.
 
 # Measure
 - Time the exact handler boundary (cached delegate), or label the narrower `Character.FromUid` + `DoLogin` boundary. Not fixture construction.

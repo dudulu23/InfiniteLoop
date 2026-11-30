@@ -592,20 +592,36 @@ def db_stats(path: Path) -> tuple[list[tuple[str, int]], str]:
         return [], str(exc)
 
 
-def checkpoint_db(path: Path) -> str:
+def checkpoint_db(path: Path, timeout: float = 5.0) -> str:
     """把 WAL 合并回主库文件：否则只拷 asc_net.db 会得到一个“空存档”（数据还在 -wal 里）。"""
     if not path.exists():
         return ""
     try:
-        connection = sqlite3.connect(path)
+        wal = Path(str(path) + "-wal")
+        # 没有待合并的 WAL 就别开写连接，省得在服务端运行时白等锁。
+        if not wal.exists() or wal.stat().st_size == 0:
+            return ""
+    except OSError as exc:
+        return str(exc)
+    try:
+        connection = sqlite3.connect(path, timeout=timeout)
         try:
-            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            row = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
             connection.commit()
+            # busy 时 SQLite 不报错，只是没合并；导出存档不能把半截数据拷走。
+            if row and int(row[0]):
+                return "数据库仍被占用（服务端正在写入）"
         finally:
             connection.close()
         return ""
     except sqlite3.Error as exc:
         return str(exc)
+
+
+def merge_wal_quietly(path: Path) -> None:
+    """面板后台顺手合并 WAL；服务端正在写库时拿不到锁就放弃，下次再试。"""
+    if path.exists():
+        checkpoint_db(path, timeout=0.5)
 
 
 def db_player_count(path: Path) -> tuple[int, int]:
@@ -839,6 +855,8 @@ class MainWindow(QMainWindow):
         self._log_file: Path | None = None
         self._fetch_proc: subprocess.Popen | None = None
         self._apk_proc: subprocess.Popen | None = None
+        # 上一次轮询看到的服务端状态，用来在停服后自动合并 WAL。
+        self._server_was_up: bool | None = None
         # 「一键启动」先起服务端与代理，等端口就绪后再拉起游戏（以前由 start-game.ps1 负责）。
         self._pending_auto_game = False
 
@@ -979,7 +997,6 @@ class MainWindow(QMainWindow):
             db_ops = QHBoxLayout()
             db_ops.setSpacing(8)
             self._add_button(db_ops, "new_db", "新建空库", self.action_new_db)
-            self._add_button(db_ops, "merge_wal", "合并 WAL", self._checkpoint_current_db)
             self._add_button(db_ops, "export_save", "导出存档", self.action_export_save)
             self._add_button(db_ops, "import_save", "载入存档", self.action_import_save)
             self._add_button(db_ops, "refresh_db", "刷新统计", self.refresh_db_stats)
@@ -1131,6 +1148,10 @@ class MainWindow(QMainWindow):
                 paint("primary", f"运行中\n{data['ip']}", "#15803d")
             else:
                 paint("primary", f"已停止\n{data['ip']}", "#dc2626")
+            # 服务端一停就把 WAL 并回主库，用户不需要知道 WAL 存在。
+            if self._server_was_up and not data["server_up"]:
+                self._merge_wal_in_background()
+            self._server_was_up = data["server_up"]
             mirror = data["mirror"]
             if mirror["up"]:
                 head = "运行中"
@@ -1269,7 +1290,8 @@ class MainWindow(QMainWindow):
             )
             return
         ip = read_server_ip()
-        self.action_start_server()
+        # 一键启动只拉起服务端与游戏，本地镜像要用面板上的开关单独开。
+        self._start_server(start_mirror=False)
         try:
             enable_proxy(f"{ip}:8081")
         except Exception as exc:
@@ -1291,6 +1313,9 @@ class MainWindow(QMainWindow):
         self.append_log("[代理] 已还原系统代理\n")
 
     def action_start_server(self) -> None:
+        self._start_server(start_mirror=True)
+
+    def _start_server(self, start_mirror: bool) -> None:
         python = running_python()
         if python is None:
             QMessageBox.warning(
@@ -1306,7 +1331,7 @@ class MainWindow(QMainWindow):
         ip = read_server_ip()
         # 开启本地镜像时把 ASCNET_CDN_MIRROR 带进 mitmproxy，config.tab 的 CDN 行才会改写；
         # 关闭时清掉，客户端保持官方 CDN。_clean_env 已处理 PyInstaller/DOTNET 变量。
-        env = self._mirror_env(self._ensure_mirror())
+        env = self._mirror_env(self._ensure_mirror(start=start_mirror))
         env["ASCNET_SKIP_TASK_IDS"] = SKIP_IDS
         # 成员目标校准无限重选：服务端默认按零售语义（一次性），由启动脚本显式打开。
         env["ASCNET_UNLIMITED_CALIBRATION"] = "1"
@@ -1426,12 +1451,15 @@ class MainWindow(QMainWindow):
             "关闭本地镜像" if running else "开启本地镜像"
         )
 
-    def _ensure_mirror(self) -> str | None:
+    def _ensure_mirror(self, start: bool = True) -> str | None:
         """是否让客户端走本地镜像：返回镜像 CDN 地址，关闭或启动失败返回 None（走官方）。"""
         state = mirror_state()
         if not state["enabled"]:
             return None
         if not mirror_running():
+            if not start:
+                # 一键启动不替用户拉起镜像，本次仍走官方 CDN。
+                return None
             ok, message = start_mirror(state["cache"], lambda text: self.bridge.log.emit(text))
             self.append_log(f"[镜像] {message}\n")
             if not ok:
@@ -1821,7 +1849,10 @@ class MainWindow(QMainWindow):
             return
         error = checkpoint_db(source)
         if error:
-            QMessageBox.warning(self, "AscNet", f"合并 WAL 失败：\n{error}")
+            QMessageBox.warning(
+                self, "AscNet",
+                f"存档正被服务端写入，无法合并 WAL：\n{error}\n\n请先停止服务端，再导出存档。",
+            )
             return
 
         default = source.with_name(f"{source.stem}-{time.strftime('%Y%m%d-%H%M%S')}{source.suffix}")
@@ -1897,21 +1928,17 @@ class MainWindow(QMainWindow):
         self.append_log(f"[存档] 已载入 {source} -> {target}\n")
         self.refresh_db_stats()
 
-    def _checkpoint_current_db(self) -> None:
-        """把 WAL 合并回 .db，保证这个文件单独拷走就是完整存档。"""
+    def _merge_wal_in_background(self) -> None:
+        """停服/关面板后把 WAL 静默合并回 .db，让这个文件单独拷走就是完整存档。"""
         target = self._db_target()
-        error = checkpoint_db(target)
-        if error:
-            self.append_log(f"[数据库] checkpoint 失败：{error}\n")
-        else:
-            size = target.stat().st_size if target.exists() else 0
-            self.append_log(f"[数据库] 已合并 WAL，{target.name} = {format_size(size)}\n")
-        self.refresh_db_stats()
+        threading.Thread(target=merge_wal_quietly, args=(target,), daemon=True).start()
 
     def refresh_db_stats(self) -> None:
         if not IS_SERVER:
             return
         target = self._db_target()
+        # 先顺手合并 WAL（拿不到锁就算了），统计与文件大小才对得上。
+        merge_wal_quietly(target)
         rows, error = db_stats(target)
         exists = target.exists()
         size = format_size(target.stat().st_size) if exists else "-"
@@ -1933,6 +1960,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._alive = False
+        # 关面板前合并 WAL，保证磁盘上的 .db 单独存在就是完整存档。
+        if IS_SERVER:
+            merge_wal_quietly(self._db_target())
         # 关面板时把还在跑的批量抓取一起停掉，留下的 .fetchpart 下次运行会自动清理。
         proc = self._fetch_proc
         if proc is not None and proc.poll() is None:

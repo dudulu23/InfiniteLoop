@@ -15,11 +15,9 @@ namespace AscNet.SDKServer.Controllers
             versions = JsonConvert.DeserializeObject<Dictionary<string, ServerVersionConfig>>(File.ReadAllText(JsonSnapshot.ResolvePath("Configs/version_config.json")))!;
         }
 
-        // The client builds its CDN base path with a platform segment of its own (XLaunchUpdatePlatform._GetPlatformPath in the
-        // launch Lua): the PC/Steam client uses ".../client/{config,patch}/<identifier>/<version>/standalone", the Android client
-        // ".../android". The segment only selects the client's local directory layout, so both are served from the same rows.
-        private static readonly string[] ClientPlatforms = ["standalone", "android"];
-
+        // The PC/Steam client asks for ".../client/{config,patch}/<identifier>/<version>/standalone", the Android client for
+        // ".../android" (XLaunchUpdatePlatform._GetPlatformPath in the launch Lua). Both are served from the same rows; the
+        // Android client only differs in that HandleConfigRequest rewrites its gate rows to /api/Login/Login-<region>-android.
         private static readonly System.Text.RegularExpressions.Regex VersionSegmentPattern =
             new(@"^\d+(\.\d+){1,3}$", System.Text.RegularExpressions.RegexOptions.Compiled);
 
@@ -35,23 +33,19 @@ namespace AscNet.SDKServer.Controllers
 
         public static void Register(WebApplication app)
         {
-            foreach (string platform in ClientPlatforms)
-            {
-                app.MapGet($"/prod/client/config/{{package}}/{{version}}/{platform}/config.tab", HandleConfigRequest);
-                app.MapGet($"/prod/client/config/{{cdnKey}}/{{package}}/{{version}}/{platform}/config.tab", HandleConfigRequest);
+            // The Android route set is upstream's: the client reaches the CDN through the launcher's relay, so it only
+            // needs its own config.tab from this server; notices keep coming from the official CDN.
+            app.MapGet("/prod/client/config/{package}/{version}/standalone/config.tab", HandleConfigRequest);
+            app.MapGet("/prod/client/config/{cdnKey}/{package}/{version}/standalone/config.tab", HandleConfigRequest);
+            app.MapGet("/prod/client/config/{package}/{version}/android/config.tab", HandleConfigRequest);
+            app.MapGet("/prod/client/config/{cdnKey}/{package}/{version}/android/config.tab", HandleConfigRequest);
 
-                foreach ((string file, Func<HttpContext, string> handler) in PlatformNoticeFiles)
-                {
-                    app.MapGet($"/prod/client/notice/{{package}}/{{version}}/{platform}/{file}", handler);
-                    app.MapGet($"/prod/client/notice/{{cdnKey}}/{{package}}/{{version}}/{platform}/{file}", handler);
-                }
-            }
-
-            // The config-scoped notice set carries no platform segment.
             foreach ((string file, Func<HttpContext, string> handler) in PlatformNoticeFiles)
             {
                 app.MapGet($"/prod/client/notice/config/{{package}}/{{version}}/{file}", handler);
                 app.MapGet($"/prod/client/notice/config/{{cdnKey}}/{{package}}/{{version}}/{file}", handler);
+                app.MapGet($"/prod/client/notice/{{package}}/{{version}}/standalone/{file}", handler);
+                app.MapGet($"/prod/client/notice/{{cdnKey}}/{{package}}/{{version}}/standalone/{file}", handler);
             }
 
             app.MapGet("/prod/client/notice/pic/{fileName}", HandleNoticePicRequest);

@@ -94,10 +94,10 @@ internal partial class Program
                     if (body == File.ReadAllText(Path.Combine(noticeRoot, $"{name}.json")))
                         throw new InvalidDataException($"{region} 4.9 {name} fell back to the EN set.");
                 }
-                // The Android platform segment serves the same region notice set.
-                AssertEqual(ExpectedNoticeBody("LoginNotice", region, File.ReadAllText(Path.Combine(regionRoot, "LoginNotice.json"))),
-                    await client.GetStringAsync($"/prod/client/notice/{key}/{package}/4.9.0/android/LoginNotice.json"),
-                    $"{region} 4.9 android LoginNotice served from its region set");
+                // The Android client has no notice routes of its own: it reaches the CDN through the launcher's relay,
+                // so this server only answers its config.tab. The platform segment must therefore stay a 404 here.
+                using (HttpResponseMessage androidNotice = await client.GetAsync($"/prod/client/notice/{key}/{package}/4.9.0/android/LoginNotice.json"))
+                    AssertEqual(HttpStatusCode.NotFound, androidNotice.StatusCode, $"{region} 4.9 android notice is not served here");
 
                 // CN publishes a PopUpPicNotice; the other regions 404 upstream and keep the empty notice.
                 string popUp = await client.GetStringAsync($"{prefix}PopUpPicNotice.json");
@@ -133,8 +133,8 @@ internal partial class Program
             // 4.9.1 has no notice set of its own and the CN Android package has no set either: the newest published set and
             // the CN sibling package's set are used, not the version-wide (EN) one.
             AssertEqual(ExpectedNoticeBody("LoginNotice", "cn", File.ReadAllText(Path.Combine(noticeRoot, "com.kurogame.haru.kuro", "LoginNotice.json"))),
-                await client.GetStringAsync("/prod/client/notice/tAWC541FSRl5WHwq/com.kurogame.haru.hero/4.9.1/android/LoginNotice.json"),
-                "CN android 4.9.1 LoginNotice reuses the CN 4.9.0 set");
+                await client.GetStringAsync("/prod/client/notice/tAWC541FSRl5WHwq/com.kurogame.haru.hero/4.9.1/standalone/LoginNotice.json"),
+                "CN android package 4.9.1 LoginNotice reuses the CN 4.9.0 set");
         }
         finally
         {

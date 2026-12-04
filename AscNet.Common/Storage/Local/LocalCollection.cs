@@ -102,10 +102,24 @@ namespace AscNet.Common.Storage.Local
 
                 results = rows.Select(document => typeof(TProjection) == typeof(TDocument)
                     ? (TProjection)(object)Materialize(document)!
-                    : BsonSerializer.Deserialize<TProjection>(document)).ToList();
+                    : DeserializeProjection<TProjection>(document)).ToList();
             }
 
             return Task.FromResult<IAsyncCursor<TProjection>>(new LocalCursor<TProjection>(results));
+        }
+
+        /// <summary>
+        /// A single-field projection (<c>.Project(x => x.Uid)</c>) renders <c>{ uid: 1 }</c>, so the store hands back
+        /// <c>{ uid: 5 }</c>; the driver surfaces the projected value itself, so feed that value to the projection type
+        /// instead of deserializing the whole document (Int64Serializer then rejects a document).
+        /// </summary>
+        private static TProjection DeserializeProjection<TProjection>(BsonDocument document)
+        {
+            List<BsonElement> projected = document.Elements.Where(element => element.Name != "_id").ToList();
+            if (projected.Count == 1 && BsonTypeMapper.MapToDotNetValue(projected[0].Value) is TProjection value)
+                return value;
+
+            return BsonSerializer.Deserialize<TProjection>(document);
         }
 
         public override Task<long> CountDocumentsAsync(
@@ -357,7 +371,9 @@ namespace AscNet.Common.Storage.Local
                     rows = ApplyStage(rows, stage);
 
                 List<TResult> results = rows
-                    .Select(document => (TResult)(object)BsonSerializer.Deserialize<TDocument>(document)!)
+                    .Select(document => typeof(TResult) == typeof(TDocument)
+                        ? (TResult)(object)BsonSerializer.Deserialize<TDocument>(document)!
+                        : DeserializeProjection<TResult>(document))
                     .ToList();
 
                 return Task.FromResult<IAsyncCursor<TResult>>(new LocalCursor<TResult>(results));
@@ -402,16 +418,21 @@ namespace AscNet.Common.Storage.Local
             }
         }
 
-        /// <summary>Field inclusion/exclusion only; computed projections would need the full expression language.</summary>
+        /// <summary>
+        /// Field inclusion/exclusion plus field references (<c>"$name"</c>, <c>"$a.b"</c>); the LINQ provider renders a
+        /// scalar projection that way (<c>{ _v: "$username" }</c>). Other computed forms stay unsupported.
+        /// </summary>
         private static BsonDocument Project(BsonDocument document, BsonDocument specification)
         {
             // A lone truthy _id is an inclusion projection in Mongo (that is what cursor Any() asks for).
             bool inclusion = specification.Any(field =>
-                (field.Value.IsNumeric && field.Value.ToDouble() != 0) || (field.Value.IsBoolean && field.Value.AsBoolean));
+                IsFieldReference(field.Value)
+                || (field.Value.IsNumeric && field.Value.ToDouble() != 0)
+                || (field.Value.IsBoolean && field.Value.AsBoolean));
 
             foreach (BsonElement field in specification)
             {
-                if (!field.Value.IsNumeric && !field.Value.IsBoolean)
+                if (!field.Value.IsNumeric && !field.Value.IsBoolean && !IsFieldReference(field.Value))
                     throw new NotSupportedException($"Local store does not implement computed projection '{field.Name}'.");
             }
 
@@ -428,6 +449,14 @@ namespace AscNet.Common.Storage.Local
 
             foreach (BsonElement field in specification)
             {
+                if (IsFieldReference(field.Value))
+                {
+                    // "$a.b" resolves the document's own field; a missing path projects nothing, like Mongo null-omission.
+                    if (BsonUpdate.TryGetValue(document, field.Value.AsString[1..], out BsonValue referenced))
+                        BsonUpdate.SetValue(projected, field.Name, referenced);
+                    continue;
+                }
+
                 if (!(field.Value.ToBoolean() || (field.Value.IsNumeric && field.Value.ToDouble() != 0)))
                     continue;
 
@@ -440,6 +469,9 @@ namespace AscNet.Common.Storage.Local
 
             return projected;
         }
+
+        private static bool IsFieldReference(BsonValue value) =>
+            value.IsString && value.AsString.Length > 1 && value.AsString[0] == '$';
 
         public override Task<long> CountAsync(
             FilterDefinition<TDocument> filter,

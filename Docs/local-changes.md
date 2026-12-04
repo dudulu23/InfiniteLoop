@@ -39,6 +39,7 @@ CN 4.8 客户端自带的 `Task.tab` 与 EN 表结构不一致，未做处理的
 | `AscNet.SDKServer/Controllers/KuroSdkController.cs` (+24/−4) | CN 客户端的 `clientUrl` 改为 JSON **对象**、`clientSwitch` 改为**对象**；EN 族客户端保持原字符串/整数形态 | 只按客户端解析器调整线格式，取值仍来自本服务器配置 |
 | `AscNet.SDKServer/Controllers/KuroSdkController.cs` (+45/−3)、`AccountController.cs` (+1/−1) | 补 `sdkcom/v2/login/phoneToken.lg` 映射；`login/auto.lg` 遇到空/外来 token 时不再直接回 `-1`：先试 `ASCNET_GATE_FALLBACK_USERNAME` 兜底账号，再按 token 的 SHA-256 前 16 位绑定稳定本地账号 `auto_<hash>`；三个失败分支分别写 INFO/WARN | CN 客户端缓存了官服 autoToken 时原本只回 `{"code":-1,"msg":"Invalid credentials"}`，弹窗超时被关掉，表现就是「点登录没反应」。`GateFallbackAccount` 由 `private` 改为 `internal` 以便复用 |
 | `AscNet.SDKServer/Controllers/KuroSdkController.cs` | 新增 `POST /sdkcom/v2/config/config.lg` 路由，复用 `HandleSystemConfig` | 客户端登录流程会请求该端点，缺失时回 404，表现是登录框一直转圈 |
+| `AscNet.Common/Storage/Local/LocalCollection.cs` | `FindAsync`/`AggregateAsync` 支持单字段标量投影（`.Project(x => x.Uid)`、LINQ 生成的 `{_v: "$username"}`），`$project` 增加字段引用（`"$a.b"`）解析；补同步 `InsertMany`（`DropDatabase` 在 `LocalBackend`） | 上游新增的 `Account.AllocateUid()`/`Account.Usernames()` 用标量投影。本地 SQLite 替身原先按 `TProjection` 反序列化整个文档，**库里有数据时**抛 `Cannot deserialize a 'Int64' from BsonType 'Document'`（空库不触发），表现为创建账号/安卓账号列表 500 |
 | `AscNet.SDKServer/Controllers/KuroSdkController.cs` | `/sdkcom` 中间件对非 form 请求 `EnableBuffering()` 后**异步**读 JSON body 存入 `ctx.Items`；`RequestValue` 增加 `JsonRequestValue`（字段名大小写不敏感，账号别名 `loginName/account/userName/username/phone/email`，密码 `password/passwd/pwd`） | CN 客户端的 `accLogin.lg` 发 JSON body，只解析 query/form 会读不到凭据而直接回 `Invalid credentials`；同步读流会触发 Kestrel「禁止同步 IO」的 500，必须异步 |
 | `AscNet.SDKServer/Controllers/KuroSdkController.cs` | `accLogin.lg` 默认跳过密码比对（只要求用户名存在）；设 `ASCNET_VERIFY_SDK_PASSWORD=1` 恢复严格比对；被拒时记录用户名、`pkg`、Content-Type、请求键名与密码长度（**不记密码值**） | 客户端提交的密码字段是变换后的值（实测同一账号 `submittedLen=8` vs `storedLen=12`），明文比对必然失败 |
 
@@ -80,6 +81,7 @@ CN 4.8 客户端自带的 `Task.tab` 与 EN 表结构不一致，未做处理的
 | `proxy.py` (+9/−2) | `CN_CONFIG_HOSTS` 追加 CN 回退域名（`zspnsprod.*.aliyuncs.com`、`zspnsdlprod.kurogame.com`、`zspnsprod.kurogame.com`） | 不补这些域，CN 客户端的 `config.tab` 会拿到真实登录地址 |
 | `proxy.py` | `ApplicationVersion` 不再钉死常量：新增 `_request_application_version(flow)`，从 config.tab 请求路径 `/client/config/<cdnKey>/<pkg>/<客户端版本>/` 取版本回写；`ASCNET_APPLICATION_VERSION`（现 `4.9.0`）只作路径里取不到时的兜底 | 客户端升级（4.8.0 → 4.9.0）后不改代码即可；此前钉死 `4.8.0` 会让 4.9.0 客户端提示「版本不对」。`test_proxy.py` 新增对应用例 |
 | `AscNet/Program.cs` (+3/−0) | 启动时预热 `ItemTable` | 首次购买不再把懒加载算进事务 |
+| `AscNet.SDKServer/Controllers/ConfigController.cs` | PC 服务器对安卓客户端的接入改用上游方案：路由集合回到上游的「`standalone` + `android` 各两条 config.tab + 公告只注册 `standalone`/`config` 作用域」，删除本地的平台循环与 `/prod/client/notice/.../android/*.json` 路由；`HandleConfigRequest` 的 `Login-<region>-android` gate 改写、`/api/Login/Login-<region>-android` 路由均为上游实现 | 上游方案里安卓客户端经启动器 `GameProxyVpnService` + `Scripts/android/relay.py` 只把 config.tab 劫到本服，公告等其余请求仍走官方 CDN，因此本服不需要安卓平台公告路由。本地保留两项增强：`ASCNET_ANDROID_LOCAL_MODE` 公网防护（`/api/AscNet/android/*`）与公告版本兜底（未知版本用最新一套、同区域兄弟包复用公告目录） |
 
 ## 5. 测试
 
@@ -90,6 +92,7 @@ CN 4.8 客户端自带的 `Task.tab` 与 EN 表结构不一致，未做处理的
 | `AscNet.Test/Program.PassportTasks.cs` | `sb-serum` 段改为表驱动：血清/次读 `RepeatChallengeStage.ActionPoint`、任务目标读 `ConditionTable.Params[0]`（`Condition.tsv` 15223，当前 750/1500）；扫荡后按 `cost × 25` 断言，达到目标改为直接补计数器再走领取路径 | 上游原版写死「25 次 = 750 血清」（即单次 30），与本地 1/次冲突。注意生成的 `Params` 数组从 `Params[1]` 列开始：`Params[0]` 才是目标值、`Params[1]` 是 stageId，用错会写出 `30090827` 这种进度 |
 | `AscNet.Test/Program.cs`（`Main` 开头） | 不再改写会话空闲窗口（原先设 `ASCNET_SESSION_IDLE_SECONDS = 180`） | 上游登录后默认窗口已是 120 秒，够慢主机用；而 `--session-idle-timeout-compat-only` 断言的就是默认 10 秒窗口，全局放宽会让夹具自己把断言撑爆 |
 | `AscNet.Test/Program.CnSdkCompatibility.cs` (+14/−1) | 外来 autoToken 由「必须回 -1」改为「绑定 `auto_` 账号」；新增同一 token 复用同一账号、空 token 仍被拒的断言 | 跟随第 1 节的 CN 登录兜底策略 |
+| `AscNet.Test/Program.Regions49.cs` | 安卓平台公告断言改为「`/prod/client/notice/.../android/*.json` 应回 404」（路由已按第 4 节删除）；CN 安卓包 4.9.1 的公告复用断言改走 `standalone` 路由；安卓 config.tab 断言改为「行集合与 standalone 相同、gate 行指向 `Login-<region>-android`」 | 跟随第 4 节的安卓接入改动 |
 
 ### 与上游断言冲突的本地策略（2026-11-07 实测，非本次合并引入）
 

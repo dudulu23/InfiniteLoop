@@ -510,6 +510,12 @@ namespace AscNet.Common.Storage.Local
             CancellationToken cancellationToken = default) =>
             InsertOneAsync(document, options, cancellationToken).GetAwaiter().GetResult();
 
+        public override void InsertMany(
+            IEnumerable<TDocument> documents,
+            InsertManyOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            InsertManyAsync(documents, options, cancellationToken).GetAwaiter().GetResult();
+
         public override ReplaceOneResult ReplaceOne(
             FilterDefinition<TDocument> filter,
             TDocument replacement,

@@ -45,6 +45,10 @@ namespace AscNet.Common.Storage.Local
             return Task.CompletedTask;
         }
 
+        // The base class only throws NotImplementedException for the synchronous member; harness setup uses it.
+        public override void DropDatabase(string name, CancellationToken cancellationToken = default) =>
+            store.DropDatabase(name);
+
         public override Task<IAsyncCursor<BsonDocument>> ListDatabasesAsync(CancellationToken cancellationToken = default) =>
             throw new NotSupportedException("Local store keeps a single database file; ListDatabases is not available.");
     }

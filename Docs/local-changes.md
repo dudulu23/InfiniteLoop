@@ -29,7 +29,7 @@ CN 4.8 客户端自带的 `Task.tab` 与 EN 表结构不一致，未做处理的
 | `AscNet.GameServer/Handlers/TaskModule.cs` (+41/−4) | `ASCNET_MINIMAL_TASKS=1` 时 `BuildTaskData` 返回空、`SendTaskSync` 只推空 `NotifyTask`；`ASCNET_SKIP_TASK_IDS`（逗号分隔）过滤客户端解析不了的任务行，并在 snapshot 与批量同步路径同样过滤 | 纯诊断开关，默认不生效；id 全部来自部署环境变量，不写进代码 |
 | `AscNet.GameServer/Handlers/TaskModule.cs` | `SnapshotThrottleMs = 150`，`SendSnapshotTaskSync` 每 150ms 最多跑一次 | 该 pass 会遍历所有当前任务行，商店连点/批量领奖时逐包全量扫描会卡 |
 | `AscNet.GameServer/Session.cs` (+8/−0) | 新增 `LastTaskSnapshotTick`；请求处理与 post pass 分别计时，`>= 100ms` 打 `Slow request` 警告 | 定位卡顿用 |
-| `AscNet.GameServer/Session.cs` | 接收循环的空闲超时改为读 `ASCNET_SESSION_IDLE_SECONDS`（默认仍 10 秒）；外层 catch 记录 `Receive loop aborted: <异常类型>: <消息>` | 慢主机上单次 handler 跑过 10 秒会把接收循环自己取消，客户端/夹具看到的是 `session socket closed`；生产默认值不变 |
+| `AscNet.GameServer/Session.cs` | 接收循环改用上游的 `ASCNET_TCP_IDLE_TIMEOUT_MS`（默认登录前 10 秒、登录后 120 秒）；每轮 catch 按「预期断开」与「异常中断」分开处理，异常分支记录 `Receive loop aborted: <异常类型>: <消息>`（原 `ASCNET_SESSION_IDLE_SECONDS` 钩子已随上游超时改写移除） | 慢主机上单次 handler 跑过 10 秒会把接收循环自己取消，客户端/夹具看到的是 `session socket closed`；上游把登录后窗口放宽到 120 秒即解决同一问题 |
 | `AscNet.GameServer/Session.cs` | 断连路径（`ObjectDisposedException` / `IOException` / `OperationCanceledException`，或 `disconnectState != 0`）静默退出，不再记 ERROR | 客户端正常断开会产生 `Receive loop aborted: ObjectDisposedException` 噪音，会淹没真正的崩溃日志 |
 | `AscNet/Program.cs` | 注册 `AppDomain.UnhandledException` 与 `TaskScheduler.UnobservedTaskException`，把未处理异常连同堆栈写进日志 | 后台线程崩溃时进程直接 `exit code 1`，`bridge.err.log` 与 stdout 都没有任何堆栈，事后无法定位 |
 | `AscNet.GameServer/Handlers/TRPGModule.cs`（本地桩已删除，2026-11-13） | 原本地 `TRPGRewardResponse`/`TRPGRewardRequest` 空回包桩已由上游 `c64b2d3` 的正式实现取代（读 `TRPGReward.tsv`，按 `Condition` 门控、`state.Rewards` 去重、`RewardHandler.ApplyRewardsOnceAndPersist` 发放） | 占位实现不再需要，本地该文件的改动全部撤回，跟随上游 |
@@ -88,7 +88,7 @@ CN 4.8 客户端自带的 `Task.tab` 与 EN 表结构不一致，未做处理的
 | `AscNet.Test/Program.cs` | 拟战场自动战斗后的体力断言改为 `60 − RepeatChallengeStage.ActionPoint × 2`，并从表读成本 | 跟随第 2 节的表驱动计费；表值由 0 改为 1 后不再写死「不扣体力」 |
 | `AscNet.Test/Program.SweepTaskProgress.cs` | 成本来源改为 `RepeatChallengeStage.ActionPoint`，按该值建模体力与任务进度 | 表值为 1 时验证「扣 1/次、按实际消耗记进度」；表值 0 时同样成立（免费路径） |
 | `AscNet.Test/Program.PassportTasks.cs` | `sb-serum` 段改为表驱动：血清/次读 `RepeatChallengeStage.ActionPoint`、任务目标读 `ConditionTable.Params[0]`（`Condition.tsv` 15223，当前 750/1500）；扫荡后按 `cost × 25` 断言，达到目标改为直接补计数器再走领取路径 | 上游原版写死「25 次 = 750 血清」（即单次 30），与本地 1/次冲突。注意生成的 `Params` 数组从 `Params[1]` 列开始：`Params[0]` 才是目标值、`Params[1]` 是 stageId，用错会写出 `30090827` 这种进度 |
-| `AscNet.Test/Program.cs`（`Main` 开头） | 启动时设 `ASCNET_SESSION_IDLE_SECONDS = 180` | 夹具与构建/服务端抢同一台机器时，单次 handler 可能超过 10 秒，让接收循环把会话取消，表现为断言中途 `session socket closed`；只影响测试进程 |
+| `AscNet.Test/Program.cs`（`Main` 开头） | 不再改写会话空闲窗口（原先设 `ASCNET_SESSION_IDLE_SECONDS = 180`） | 上游登录后默认窗口已是 120 秒，够慢主机用；而 `--session-idle-timeout-compat-only` 断言的就是默认 10 秒窗口，全局放宽会让夹具自己把断言撑爆 |
 | `AscNet.Test/Program.CnSdkCompatibility.cs` (+14/−1) | 外来 autoToken 由「必须回 -1」改为「绑定 `auto_` 账号」；新增同一 token 复用同一账号、空 token 仍被拒的断言 | 跟随第 1 节的 CN 登录兜底策略 |
 
 ### 与上游断言冲突的本地策略（2026-11-07 实测，非本次合并引入）

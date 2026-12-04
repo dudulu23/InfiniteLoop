@@ -278,6 +278,7 @@ internal partial class Program
         // ice-Tank literal no longer exists in any authored row.
         AssertEqual("123001:1,123006:1,123027:1", Signature(Expected(observer, 5, 3)), "Owned full skills include both authored ice Amplifier effect rows");
         AssertEqual("100086:1,123002:1,123005:1", Signature(Expected(observer, 2, 4)), "Owned full skills include both authored career-2 Tank effect rows");
+        AssertEqual("123001:1,123005:1,200450:1", Signature(Expected(observer, 8, 3)), "Owned full skills include both authored ice Support-to-Breaker effect rows (4.9.1 transform table)");
         AssertEqual("123000:1,123005:1,200450:1", Signature(Expected(observer, 8, 2)), "Owned full skills include both authored fire Breaker effect rows");
         CharacterData tank = Character(1121003), support = Character(1211002), fireSupport = Character(1031004);
         CharacterData nihilTank = Character(1061003), fusion = Character(1421003);

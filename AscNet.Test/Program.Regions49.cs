@@ -61,12 +61,26 @@ internal partial class Program
                             throw new InvalidDataException($"{region} 4.9.1 config.tab lost row '{row}'.");
 
                     // The Android client asks for the same file under the "android" platform segment
-                    // (XLaunchUpdatePlatform._GetPlatformPath in the launch Lua); it must be the identical row set.
+                    // (XLaunchUpdatePlatform._GetPlatformPath in the launch Lua). The rows are the standalone ones,
+                    // except the gate rows: the Android client logs in through /api/Login/Login-<region>-android so
+                    // the server learns its region (ClientRegions), and ConfigController rewrites those two rows.
                     if (cdnKey is not null)
                     {
                         string standaloneTab = await client.GetStringAsync($"/prod/client/config/{cdnKey}/{package}/4.9.0/standalone/config.tab");
                         string androidTab = await client.GetStringAsync($"/prod/client/config/{cdnKey}/{package}/4.9.0/android/config.tab");
-                        AssertEqual(standaloneTab, androidTab, $"{region} 4.9 android config.tab matches the standalone rows");
+                        string[] androidRows = androidTab.Split('\n').Select(row => row.TrimEnd('\r')).ToArray();
+                        foreach (string row in standaloneTab.Split('\n').Select(row => row.TrimEnd('\r')))
+                        {
+                            if (row.Length == 0
+                                || row.StartsWith("ServerListStr\t", StringComparison.Ordinal)
+                                || row.StartsWith("ChannelServerListStr\t", StringComparison.Ordinal))
+                                continue;
+                            if (!androidRows.Contains(row, StringComparer.Ordinal))
+                                throw new InvalidDataException($"{region} 4.9 android config.tab lost row '{row}'.");
+                        }
+                        string? androidGateRow = androidRows.FirstOrDefault(row => row.StartsWith("ServerListStr\t", StringComparison.Ordinal));
+                        AssertEqual(true, androidGateRow is not null && androidGateRow.Contains("-android", StringComparison.Ordinal),
+                            $"{region} 4.9 android config.tab points at the Android gate");
                     }
                 }
 

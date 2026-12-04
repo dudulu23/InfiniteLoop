@@ -133,7 +133,10 @@ internal static partial class Program
             AssertEqual(20026006, retry.Code, "Claimed Passport retry rejected after reload");
             AssertEqual(awardedExp, inventory.Items.Single(item => item.Id == Inventory.PassportExp).Count, "Passport retry does not duplicate EXP");
 
-            player.MissionProgress.DailyResetDay = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 86_400 - 1;
+            // A stale day is one *authored* reset period behind: the reset row's DailyResetTimestamp moves the
+            // period boundary off UTC midnight, so "utcDay - 1" is still the current period for part of the day.
+            player.MissionProgress.DailyResetDay =
+                AscNet.GameServer.Handlers.TaskModule.CurrentDailyResetPeriod(DateTimeOffset.UtcNow.ToUnixTimeSeconds()) - 1;
             GetActivenessRewardResponse staleActivity = Dispatch<GetActivenessRewardRequest, GetActivenessRewardResponse>(
                 harness, nameof(GetActivenessRewardRequest), new() { RewardType = 1 }).Response;
             AssertEqual(20026010, staleActivity.Code, "Daily reset precedes activeness reward eligibility");

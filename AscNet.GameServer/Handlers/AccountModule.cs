@@ -217,16 +217,23 @@ namespace AscNet.GameServer.Handlers
                 return;
             }
 
-            lock (Session.GetPlayerOperationLock(player.PlayerData.Id))
+            object opLock = Session.GetPlayerOperationLock(player.PlayerData.Id);
+            bool contended = !Monitor.TryEnter(opLock);
+            if (contended)
+                Monitor.Enter(opLock);
+            try
             {
-                player = Player.FromToken(request.Token);
-                if (player is null)
+                if (contended)
                 {
-                    session.SendResponse(new LoginResponse
+                    player = Player.FromToken(request.Token);
+                    if (player is null)
                     {
-                        Code = 1007 // LoginInvalidLoginToken
-                    }, packet.Id);
-                    return;
+                        session.SendResponse(new LoginResponse
+                        {
+                            Code = 1007 // LoginInvalidLoginToken
+                        }, packet.Id);
+                        return;
+                    }
                 }
 
                 Session? previousSession = FindOtherPlayerSession(session, player.PlayerData.Id);
@@ -248,27 +255,21 @@ namespace AscNet.GameServer.Handlers
                     }
                 }
 
-                ApplyClientRegion(player);
+                TryApplyClientRegion(player);
 
-                bool savePlayer = PayModule.RememberCnFirstPayClientVersion(player,
+                PayModule.RememberCnFirstPayClientVersion(player,
                     session.ClientApplicationVersion, session.ClientDocumentVersion);
                 player.SimulatedBattlefield ??= new();
                 if (player.SimulatedBattlefield.BossRankPlatform != request.LoginPlatform)
-                {
                     player.SimulatedBattlefield.BossRankPlatform = request.LoginPlatform;
-                    savePlayer = true;
-                }
-                if (savePlayer)
-                    player.Save();
 
                 session.player = player;
-                session.character = Character.FromUid(player.PlayerData.Id, player.GatherRewards);
-                session.stage = Stage.FromUid(player.PlayerData.Id);
-                session.inventory = Inventory.FromUid(player.PlayerData.Id);
-                if (player.NormalizeEquipReferences(session.character.Equips.Select(equip => equip.Id).ToHashSet()))
-                    player.Save();
+                session.IsAndroidClient = ClientRegions.IsAndroid(player.Token);
+                (session.character, session.stage, session.inventory) = LoadPlayerCollections(player.PlayerData.Id, player.GatherRewards);
+                player.NormalizeEquipReferences(session.character.Equips.Select(equip => equip.Id).ToHashSet());
 
                 session.GuildIdentityReady = false;
+                // BeginLogin performs a checked save, persisting the login header updates above as well.
                 GuildModule.BeginLogin(session);
 
                 session.SendResponse(new LoginResponse
@@ -281,6 +282,19 @@ namespace AscNet.GameServer.Handlers
 
                 DoLogin(session);
             }
+            finally
+            {
+                Monitor.Exit(opLock);
+            }
+        }
+
+        private static (Character Character, Stage Stage, Inventory Inventory) LoadPlayerCollections(long uid, IReadOnlyCollection<int> gatherRewards)
+        {
+            Task<Character> characterTask = Task.Run(() => Character.FromUid(uid, gatherRewards));
+            Task<Stage> stageTask = Task.Run(() => Stage.FromUid(uid));
+            Task<Inventory> inventoryTask = Task.Run(() => Inventory.FromUid(uid));
+            Task.WhenAll(characterTask, stageTask, inventoryTask).GetAwaiter().GetResult();
+            return (characterTask.Result, stageTask.Result, inventoryTask.Result);
         }
 
         /// <summary>
@@ -289,12 +303,18 @@ namespace AscNet.GameServer.Handlers
         /// </summary>
         internal static void ApplyClientRegion(Player player)
         {
+            if (TryApplyClientRegion(player))
+                player.Save();
+        }
+
+        private static bool TryApplyClientRegion(Player player)
+        {
             string? clientRegion = ClientRegions.Recall(player.Token) ?? player.ClientRegion;
             clientRegion = clientRegion == ClientRegions.Default ? null : clientRegion;
             if (player.ClientRegion == clientRegion)
-                return;
+                return false;
             player.ClientRegion = clientRegion;
-            player.Save();
+            return true;
         }
 
         [RequestPacketHandler("ReconnectRequest")]
@@ -311,12 +331,16 @@ namespace AscNet.GameServer.Handlers
                 return;
             }
 
-            lock (Session.GetPlayerOperationLock(candidate.PlayerData.Id))
+            object opLock = Session.GetPlayerOperationLock(candidate.PlayerData.Id);
+            bool contended = !Monitor.TryEnter(opLock);
+            if (contended)
+                Monitor.Enter(opLock);
+            try
             {
                 Player? player = session.player;
                 if (player is null)
                 {
-                    player = Player.FromToken(request.Token);
+                    player = contended ? Player.FromToken(request.Token) : candidate;
                     if (player?.PlayerData.Id != request.PlayerId)
                     {
                         session.SendResponse(new ReconnectResponse
@@ -351,13 +375,13 @@ namespace AscNet.GameServer.Handlers
                     || previousSession is not null)
                 {
                     session.log.Debug("Reassigning player props...");
-                    session.character = Character.FromUid(player.PlayerData.Id, player.GatherRewards);
-                    session.stage = Stage.FromUid(player.PlayerData.Id);
-                    session.inventory = Inventory.FromUid(player.PlayerData.Id);
+                    (session.character, session.stage, session.inventory) = LoadPlayerCollections(player.PlayerData.Id, player.GatherRewards);
                     if (player.NormalizeEquipReferences(session.character.Equips.Select(equip => equip.Id).ToHashSet()))
                         player.Save();
                 }
 
+                if (session.player is null)
+                    session.IsAndroidClient = ClientRegions.IsAndroid(player.Token);
                 session.player = player;
                 session.ContinuePushSequenceFrom(request.LastMsgSeqNo);
                 session.SendResponse(new ReconnectResponse
@@ -369,6 +393,10 @@ namespace AscNet.GameServer.Handlers
                 BossModule.ReconcileReconnect(session);
                 PartnerModule.SyncArchive(session);
                 TaskModule.SeedTaskSnapshot(session);
+            }
+            finally
+            {
+                Monitor.Exit(opLock);
             }
         }
 
@@ -535,7 +563,7 @@ namespace AscNet.GameServer.Handlers
         
         internal static void SendLoginState(Session session)
         {
-            session.SendPush(BuildNotifyLogin(session));
+            SendNotifyLogin(session, BuildNotifyLogin(session));
         }
 
         private static TimeLimitCtrlConfigList MakeTimeLimitControl(long id, long startTime, long endTime)
@@ -741,6 +769,14 @@ namespace AscNet.GameServer.Handlers
                     IsDailyRewardGet = player.PurchaseDailyPasses.GetValueOrDefault((uint)package.Id)?.LastClaimDay == PayModule.PurchaseDay()
                 })
                 .ToList();
+        }
+
+        private static void SendNotifyLogin(Session session, NotifyLogin payload)
+        {
+            if (session.IsAndroidClient)
+                session.SendPush("NotifyLogin", AndroidNotifyLoginSerializer.Serialize(payload, isAndroid: true));
+            else
+                session.SendPush(payload);
         }
 
         private static NotifyLogin BuildNotifyLogin(Session session) =>
@@ -1279,6 +1315,9 @@ namespace AscNet.GameServer.Handlers
 
         static void DoLogin(Session session, bool updateLoginAccounting)
         {
+            bool requireCheckedSave = false;
+            using (session.player.BeginDeferredSave())
+            {
             // Recover the frozen outcome before login accounting can save the player's document.
             Theatre6Module.ResumePending(session, forLogin: true);
             long currentTime = DateTimeOffset.Now.ToUnixTimeSeconds();
@@ -1293,11 +1332,9 @@ namespace AscNet.GameServer.Handlers
             // The login payload below carries the settled state, so no ChangeDay push here.
             StrongholdModule.Reconcile(session, DateTimeOffset.UtcNow, push: false);
             StrongholdModule.PrepareLogin(session.player);
-            if (PartnerModule.RefreshArchive(session.player, session.character))
-                session.player.SaveChecked();
+            requireCheckedSave = PartnerModule.RefreshArchive(session.player, session.character);
             ArchiveCgModule.Reconcile(session, notify: false);
-            if (ArchiveModule.ReconcileEquipment(session))
-                session.player.Save();
+            ArchiveModule.ReconcileEquipment(session);
 
 
             // Reconcile before NotifyLogin so repaired equipped head ids are present in the login
@@ -1366,8 +1403,7 @@ namespace AscNet.GameServer.Handlers
             bool mailStateChanged = MailModule.EnsureSystemMails(session.player, mailNow, session.IsHosted)
                 | MailModule.ReconcileExpiry(session.player, mailNow);
             NotifyMails notifyMails = MailModule.BuildNotifyMails(session.player, mailNow);
-            if (mailStateChanged)
-                session.player.SaveChecked();
+            requireCheckedSave |= mailStateChanged;
             NotifyFunctionalEntranceData notifyFunctionalEntranceData = BuildFunctionalEntranceData(session.player);
             PurchaseDailyNotify purchaseDailyNotify = BuildPurchaseDailyNotify();
             PayModule.AddSignInNotifications(purchaseDailyNotify, session.player);
@@ -1378,7 +1414,7 @@ namespace AscNet.GameServer.Handlers
             NotifyPurchaseRecommendConfig purchaseRecommendConfig = BuildPurchaseRecommendConfig();
             // Seed the manual before NotifyLogin fires login-complete; the late full push refreshes Lotto/Purchase after cache initialization.
             session.SendPush(WheelchairManualModule.BuildPayload(session, DateTimeOffset.UtcNow));
-            session.SendPush(notifyLogin);
+            SendNotifyLogin(session, notifyLogin);
             if (headTimeout is not null)
                 session.SendPush(headTimeout);
             session.SendPush(notifyPayInfo);
@@ -1561,7 +1597,11 @@ namespace AscNet.GameServer.Handlers
             SendEmptyStartupPush(session, "NotifyWheelchairManualActivityUpdate");
 
             ChatModule.FlushPendingLoginChat(session);
-            session.player.Save();
+            }
+            if (requireCheckedSave)
+                session.player.SaveChecked();
+            else
+                session.player.Save();
         }
 
         /// <summary>The home marquee: the free notice always, plus the hosted warning when the player is not on a loopback session.</summary>
@@ -1620,8 +1660,6 @@ namespace AscNet.GameServer.Handlers
 
             if (fashionChanged)
                 session.character.Save();
-            if (repairedHeads.Count > 0)
-                session.player.Save();
         }
 
 

@@ -423,9 +423,11 @@ namespace AscNet.SDKServer.Controllers
                     $"ctype={ctx.Request.ContentType ?? "<none>"} keys=[{DescribeRequestKeys(ctx)}]");
                 return InvalidCredentials();
             }
-            Account? account = Account.FromUsername(username);
+            Account? account = Account.FromUsername(username, password);
             if (account is null)
             {
+                if (Account.FromUsername(username) is not null)
+                    return InvalidCredentials();
                 try
                 {
                     // Persist the submitted SDK credential without assuming a client password transform.
@@ -435,7 +437,7 @@ namespace AscNet.SDKServer.Controllers
                 {
                     SDKServer.log.Warn($"accLogin create failed for '{username}': {exception.Message}");
                     // Another registration may have completed after the initial lookup.
-                    account = Account.FromUsername(username);
+                    account = Account.FromUsername(username, password);
                 }
             }
             if (account is null)

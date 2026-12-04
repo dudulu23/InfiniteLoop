@@ -1,4 +1,5 @@
 ﻿using AscNet.Common.MsgPack;
+using AscNet.GameServer.Handlers;
 
 namespace AscNet.GameServer.Game
 {
@@ -13,6 +14,36 @@ namespace AscNet.GameServer.Game
         public BossSingleFightResult Result { get; init; } = new();
         public List<int> Characters { get; init; } = new();
         public List<int> Partners { get; init; } = new();
+    }
+
+    public abstract record FightBinding
+    {
+        private FightBinding() { }
+
+        public sealed record Standard : FightBinding
+        {
+            public static readonly Standard Instance = new();
+        }
+
+        public sealed record BossInshot(PendingBossInshotFight Pending) : FightBinding;
+
+        public sealed record ArenaForge(ArenaForgeSpec Spec) : FightBinding;
+    }
+
+    public abstract record ActiveFightContext
+    {
+        private ActiveFightContext() { }
+
+        public sealed record Idle : ActiveFightContext
+        {
+            public static readonly Idle Instance = new();
+        }
+
+        public sealed record Active(Fight Fight, FightBinding Binding) : ActiveFightContext;
+
+        public sealed record PendingBossInshot(PendingBossInshotFight Pending) : ActiveFightContext;
+
+        public sealed record AwaitingBossSingleSave(BossSinglePendingScore PendingScore) : ActiveFightContext;
     }
 
     public class Fight

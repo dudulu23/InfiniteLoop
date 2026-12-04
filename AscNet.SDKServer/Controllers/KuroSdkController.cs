@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using AscNet.Common.Database;
 using Microsoft.AspNetCore.Mvc;
@@ -72,32 +74,37 @@ namespace AscNet.SDKServer.Controllers
             app.MapMethods("/sdkcom/v2/local/{**path}", ["GET", "POST"], HandleOk);
         }
 
-        private static IResult HandleLogin(HttpContext ctx)
+        private enum SdkTenant
         {
-            if (IsCnRequest(ctx))
-                return InvalidCredentials();
-            return Results.Json(new
+            Cn,
+            GlobalLocal
+        }
+
+        private abstract record ParsedCnAutoToken
+        {
+            private ParsedCnAutoToken() { }
+
+            public sealed record Raw(string Token) : ParsedCnAutoToken;
+            public sealed record Wrapped(string Token, long Expiry) : ParsedCnAutoToken;
+            public sealed record Invalid : ParsedCnAutoToken;
+        }
+
+        private static IResult HandleLogin(HttpContext ctx) => ResolveTenant(ctx) switch
+        {
+            SdkTenant.Cn => InvalidCredentials(),
+            SdkTenant.GlobalLocal => Results.Json(new
             {
                 code = 0,
                 msg = "success",
                 data = LoginData(ctx)
-            });
-        }
+            }),
+            _ => throw new UnreachableException()
+        };
 
-        private static IResult HandleAccessToken(HttpContext ctx)
+        private static IResult HandleAccessToken(HttpContext ctx) => ResolveTenant(ctx) switch
         {
-            if (IsCnRequest(ctx))
-            {
-                string? code = RequestValue(ctx, "code");
-                Account? account = string.IsNullOrEmpty(code) ? null : Account.FromToken(code);
-                if (account is null)
-                    return InvalidCredentials();
-                // AscNet policy: local OAuth codes use the persisted, randomly generated account token.
-                return Results.Json(new { code = 0, msg = "success", access_token = account.Token,
-                    expires_in = LocalSdkExpiryHintSeconds,
-                    data = new { access_token = account.Token, expires_in = LocalSdkExpiryHintSeconds } });
-            }
-            return Results.Json(new
+            SdkTenant.Cn => HandleCnAccessToken(ctx),
+            SdkTenant.GlobalLocal => Results.Json(new
             {
                 code = 0,
                 msg = "success",
@@ -108,20 +115,31 @@ namespace AscNet.SDKServer.Controllers
                     access_token = LocalAccessToken,
                     expires_in = 2592000
                 }
+            }),
+            _ => throw new UnreachableException()
+        };
+
+        private static IResult HandleCnAccessToken(HttpContext ctx)
+        {
+            string? code = RequestValue(ctx, "code");
+            Account? account = string.IsNullOrEmpty(code) ? null : Account.FromToken(code);
+            if (account is null)
+                return InvalidCredentials();
+            // AscNet policy: local OAuth codes use the persisted, randomly generated account token.
+            return Results.Json(new
+            {
+                code = 0,
+                msg = "success",
+                access_token = account.Token,
+                expires_in = LocalSdkExpiryHintSeconds,
+                data = new { access_token = account.Token, expires_in = LocalSdkExpiryHintSeconds }
             });
         }
 
-        private static IResult HandleOauthCode(HttpContext ctx)
+        private static IResult HandleOauthCode(HttpContext ctx) => ResolveTenant(ctx) switch
         {
-            if (IsCnRequest(ctx))
-            {
-                string? token = RequestValue(ctx, "access_token", "accessToken");
-                Account? account = string.IsNullOrEmpty(token) ? null : Account.FromToken(token);
-                if (account is null)
-                    return InvalidCredentials();
-                return Results.Json(new { code = 0, msg = "success", data = new { oauthCode = account.Token, code = account.Token } });
-            }
-            return Results.Json(new
+            SdkTenant.Cn => HandleCnOauthCode(ctx),
+            SdkTenant.GlobalLocal => Results.Json(new
             {
                 code = 0,
                 msg = "success",
@@ -130,7 +148,17 @@ namespace AscNet.SDKServer.Controllers
                     oauthCode = LocalOauthCode,
                     code = LocalOauthCode
                 }
-            });
+            }),
+            _ => throw new UnreachableException()
+        };
+
+        private static IResult HandleCnOauthCode(HttpContext ctx)
+        {
+            string? token = RequestValue(ctx, "access_token", "accessToken");
+            Account? account = string.IsNullOrEmpty(token) ? null : Account.FromToken(token);
+            if (account is null)
+                return InvalidCredentials();
+            return Results.Json(new { code = 0, msg = "success", data = new { oauthCode = account.Token, code = account.Token } });
         }
 
         private static IResult HandleThirdLoginMark(HttpContext ctx)
@@ -214,9 +242,9 @@ namespace AscNet.SDKServer.Controllers
 
         private static Dictionary<string, object> PlayerConfigData(HttpContext ctx)
         {
-            bool cn = IsCnRequest(ctx);
+            SdkTenant tenant = ResolveTenant(ctx);
             string origin = LocalSdkOrigin(ctx);
-            string playerConfigUrl = $"{origin}/sdkcom/v2/sys/player-config.json" + (cn ? "?region=cn" : "");
+            string playerConfigUrl = $"{origin}/sdkcom/v2/sys/player-config.json" + (tenant == SdkTenant.Cn ? "?region=cn" : "");
             string pcGeetestUrl = $"{origin}/sdkcom/v2/local/geetest";
             string accCenterUrl = $"{origin}/sdkcom/v2/local/account-center";
             string pcThirdLoginUrl = $"{origin}/sdkcom/v2/local/login";
@@ -232,7 +260,7 @@ namespace AscNet.SDKServer.Controllers
                 ["pcThirdLoginUrl"] = pcThirdLoginUrl,
                 ["kefu"] = customerServiceUrl,
                 ["kefuServ"] = customerServiceUrl,
-                ["sobot"] = cn ? sobotRedDotUrl : 1,
+                ["sobot"] = tenant == SdkTenant.Cn ? sobotRedDotUrl : 1,
                 ["sobotRedDotUrl"] = sobotRedDotUrl,
                 ["googlePcAuthResultUrl"] = googlePcAuthResultUrl,
                 ["emailSystemUrl"] = emailSystemUrl,
@@ -241,8 +269,8 @@ namespace AscNet.SDKServer.Controllers
             // The CN 4.8 SDK decodes clientUrl and clientSwitch as JSON objects; the EN-family
             // clients keep the historical string/integer shapes. Only the wire shape follows the
             // client parser, every value still comes from this server's own configuration.
-            object clientUrl = cn ? clientUrlConfig : JsonConvert.SerializeObject(clientUrlConfig);
-            object clientSwitch = cn
+            object clientUrl = tenant == SdkTenant.Cn ? clientUrlConfig : JsonConvert.SerializeObject(clientUrlConfig);
+            object clientSwitch = tenant == SdkTenant.Cn
                 ? new Dictionary<string, object>
                 {
                     ["td"] = true,
@@ -277,7 +305,12 @@ namespace AscNet.SDKServer.Controllers
                 ["accCenterUrl"] = accCenterUrl,
                 ["clientUrl"] = clientUrl,
                 ["pcThirdLoginUrl"] = pcThirdLoginUrl,
-                ["thirdLogin"] = cn ? CnThirdLoginPolicy() : 1,
+                ["thirdLogin"] = tenant switch
+                {
+                    SdkTenant.Cn => CnThirdLoginPolicy(),
+                    SdkTenant.GlobalLocal => 1,
+                    _ => throw new UnreachableException()
+                },
                 // AscNet compatibility metadata, not a recovered retail value: the CN Android SDK reads
                 // data.pwdLife without a null check when it decides whether a cached auto-token is still
                 // usable (KRLoginManager.availableOrNot), so the field must always be present. The value
@@ -396,30 +429,39 @@ namespace AscNet.SDKServer.Controllers
             ["apple"] = new { enabled = 0 }, ["taptap"] = new { enabled = 0 }
         };
 
-        private static bool IsCnRequest(HttpContext ctx)
+        private static SdkTenant ResolveTenant(HttpContext ctx)
         {
             string? package = RequestValue(ctx, "pkg");
             if (!string.IsNullOrEmpty(package))
-                return package is "com.kurogame.haru.hero" or "com.kurogame.haru.kuro";
+                return package is "com.kurogame.haru.hero" or "com.kurogame.haru.kuro"
+                    ? SdkTenant.Cn
+                    : SdkTenant.GlobalLocal;
             string host = ctx.Request.Headers["X-Forwarded-Host"].FirstOrDefault() ?? ctx.Request.Host.Host;
-            return host.Split(':')[0].ToLowerInvariant() is "sdkapi.kurogame.com" or "sdkapi2.kurogame.com" or "sdkapi3.kurogame.com" or "sdkapi.kurogame.xyz"
+            bool isCn = host.Split(':')[0].ToLowerInvariant() is "sdkapi.kurogame.com" or "sdkapi2.kurogame.com" or "sdkapi3.kurogame.com" or "sdkapi.kurogame.xyz"
                 || string.Equals(RequestValue(ctx, "region"), "cn", StringComparison.OrdinalIgnoreCase)
                 || (string.Equals(ctx.Request.Headers["Kr-ProjectId"].FirstOrDefault() ?? RequestValue(ctx, "projectId"), "G148", StringComparison.Ordinal)
                     && string.Equals(ctx.Request.Headers["Kr-ProductId"].FirstOrDefault() ?? RequestValue(ctx, "productId"), "A1393", StringComparison.Ordinal));
+            return isCn ? SdkTenant.Cn : SdkTenant.GlobalLocal;
         }
 
         private static IResult InvalidCredentials() => Results.Json(new { code = -1, msg = "Invalid credentials", data = new { } });
 
-        private static IResult HandleAccountLogin(HttpContext ctx)
+        private static IResult HandleAccountLogin(HttpContext ctx) => ResolveTenant(ctx) switch
         {
-            bool cn = IsCnRequest(ctx);
+            SdkTenant.GlobalLocal => InvalidCredentials(),
+            SdkTenant.Cn => HandleCnAccountLogin(ctx),
+            _ => throw new UnreachableException()
+        };
+
+        private static IResult HandleCnAccountLogin(HttpContext ctx)
+        {
             string? username = RequestValue(ctx, "loginName", "account", "userName", "username", "phone", "email");
             string? password = RequestValue(ctx, "password", "passwd", "pwd");
-            if (!cn || string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
+            if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
             {
                 // Key names only: credential values never reach the log.
                 SDKServer.log.Warn(
-                    $"accLogin rejected: cn={cn} pkg={RequestValue(ctx, "pkg") ?? "<none>"} " +
+                    $"accLogin rejected: pkg={RequestValue(ctx, "pkg") ?? "<none>"} " +
                     $"ctype={ctx.Request.ContentType ?? "<none>"} keys=[{DescribeRequestKeys(ctx)}]");
                 return InvalidCredentials();
             }
@@ -464,14 +506,23 @@ namespace AscNet.SDKServer.Controllers
             return CnLoginResponse(ctx, account);
         }
 
-        private static IResult HandleAutoLogin(HttpContext ctx)
+        private static IResult HandleAutoLogin(HttpContext ctx) => ResolveTenant(ctx) switch
         {
-            if (!IsCnRequest(ctx))
-                return HandleLogin(ctx);
+            SdkTenant.GlobalLocal => HandleLogin(ctx),
+            SdkTenant.Cn => HandleCnAutoLogin(ctx),
+            _ => throw new UnreachableException()
+        };
+
+        private static IResult HandleCnAutoLogin(HttpContext ctx)
+        {
             string? autoToken = RequestValue(ctx, "autoToken", "phoneToken", "token", "accessToken");
-            if (string.IsNullOrEmpty(autoToken))
-                return AutoLoginFallback(ctx, "no token in request", null);
-            string? accountToken = CnAutoTokenAccessToken(autoToken);
+            string? accountToken = ParseCnAutoToken(autoToken) switch
+            {
+                ParsedCnAutoToken.Raw(string token) => token,
+                ParsedCnAutoToken.Wrapped(string token, _) => token,
+                ParsedCnAutoToken.Invalid => null,
+                _ => throw new UnreachableException()
+            };
             if (accountToken is null)
                 return AutoLoginFallback(ctx, "token shape is not AscNet's 0.<token>.<expiry>", autoToken);
             Account? account = Account.FromToken(accountToken);
@@ -520,15 +571,20 @@ namespace AscNet.SDKServer.Controllers
             }
         }
 
-        private static string? CnAutoTokenAccessToken(string token)
+        private static ParsedCnAutoToken ParseCnAutoToken(string? autoToken)
         {
-            if (!token.Contains('.'))
-                return token;
-            string[] parts = token.Split('.');
+            if (string.IsNullOrEmpty(autoToken))
+                return new ParsedCnAutoToken.Invalid();
+            if (!autoToken.Contains('.'))
+                return new ParsedCnAutoToken.Raw(autoToken);
+            string[] parts = autoToken.Split('.');
             // The SDK wrapper is transport metadata. AscNet does not expire the persisted token.
-            return parts.Length == 3 && parts[0] == "0" && !string.IsNullOrEmpty(parts[1])
-                && long.TryParse(parts[2], System.Globalization.NumberStyles.Integer,
-                    System.Globalization.CultureInfo.InvariantCulture, out _) ? parts[1] : null;
+            if (parts.Length == 3
+                && parts[0] == "0"
+                && !string.IsNullOrEmpty(parts[1])
+                && long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out long expiry))
+                return new ParsedCnAutoToken.Wrapped(parts[1], expiry);
+            return new ParsedCnAutoToken.Invalid();
         }
 
         private static IResult CnLoginResponse(HttpContext ctx, Account account)

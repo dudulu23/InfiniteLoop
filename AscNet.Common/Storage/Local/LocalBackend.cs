@@ -30,24 +30,46 @@ namespace AscNet.Common.Storage.Local
     {
         private readonly LocalDocumentStore store;
 
+        // Databases are handed out as one instance per name so their collections (and the documents those cache) stay
+        // shared: dropping a database then has to forget the instance, or the next caller would read the stale copy.
+        private readonly Dictionary<string, LocalDatabase> databases = new();
+
         public LocalClient(string path) => store = new LocalDocumentStore(path);
 
         public override ICluster Cluster => null!;
 
         public override MongoClientSettings Settings => new();
 
-        public override IMongoDatabase GetDatabase(string name, MongoDatabaseSettings? settings = null) =>
-            new LocalDatabase(name, this, store);
+        public override IMongoDatabase GetDatabase(string name, MongoDatabaseSettings? settings = null)
+        {
+            lock (databases)
+            {
+                if (!databases.TryGetValue(name, out LocalDatabase? database))
+                {
+                    database = new LocalDatabase(name, this, store);
+                    databases.Add(name, database);
+                }
+
+                return database;
+            }
+        }
 
         public override Task DropDatabaseAsync(string name, CancellationToken cancellationToken = default)
         {
-            store.DropDatabase(name);
+            DropDatabase(name, cancellationToken);
             return Task.CompletedTask;
         }
 
         // The base class only throws NotImplementedException for the synchronous member; harness setup uses it.
-        public override void DropDatabase(string name, CancellationToken cancellationToken = default) =>
+        public override void DropDatabase(string name, CancellationToken cancellationToken = default)
+        {
             store.DropDatabase(name);
+            lock (databases)
+            {
+                if (databases.Remove(name, out LocalDatabase? dropped))
+                    dropped.ForgetCollections();
+            }
+        }
 
         public override Task<IAsyncCursor<BsonDocument>> ListDatabasesAsync(CancellationToken cancellationToken = default) =>
             throw new NotSupportedException("Local store keeps a single database file; ListDatabases is not available.");
@@ -59,6 +81,10 @@ namespace AscNet.Common.Storage.Local
         private static readonly Logger log = new(typeof(LocalDatabase), nameof(LocalDatabase), LogLevel.WARN, LogLevel.WARN);
 
         private readonly LocalDocumentStore store;
+
+        // One instance per (collection name, document type): a collection keeps the documents it loaded in memory, so
+        // a second instance over the same store would answer from its own stale copy after another instance wrote.
+        private readonly Dictionary<(string Name, Type Document), object> collections = new();
 
         public LocalDatabase(string name, IMongoClient client, LocalDocumentStore store)
         {
@@ -74,15 +100,40 @@ namespace AscNet.Common.Storage.Local
 
         public override MongoDatabaseSettings Settings => new();
 
-        public override IMongoCollection<TDocument> GetCollection<TDocument>(string name, MongoCollectionSettings? settings = null) =>
-            new LocalCollection<TDocument>(this, name, store);
+        public override IMongoCollection<TDocument> GetCollection<TDocument>(string name, MongoCollectionSettings? settings = null)
+        {
+            lock (collections)
+            {
+                (string Name, Type Document) key = (name, typeof(TDocument));
+                if (!collections.TryGetValue(key, out object? collection))
+                {
+                    collection = new LocalCollection<TDocument>(this, name, store);
+                    collections.Add(key, collection);
+                }
+
+                return (IMongoCollection<TDocument>)collection;
+            }
+        }
 
         public override Task CreateCollectionAsync(string name, CreateCollectionOptions? options = null, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
 
+        /// <summary>Drops the cached collection instances so a later <see cref="GetCollection{TDocument}"/> reloads from the store.</summary>
+        internal void ForgetCollections()
+        {
+            lock (collections)
+                collections.Clear();
+        }
+
         public override Task DropCollectionAsync(string name, CancellationToken cancellationToken = default)
         {
             store.DropCollection(DatabaseNamespace.DatabaseName, name);
+            lock (collections)
+            {
+                foreach ((string Name, Type Document) key in collections.Keys.Where(key => key.Name == name).ToList())
+                    collections.Remove(key);
+            }
+
             return Task.CompletedTask;
         }
 

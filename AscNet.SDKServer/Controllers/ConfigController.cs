@@ -65,8 +65,8 @@ namespace AscNet.SDKServer.Controllers
                 ctx.Response.StatusCode = StatusCodes.Status404NotFound;
                 return string.Empty;
             }
-            if (android && package == "com.herogame.gplay.punishing.grayraven.jp")
-                package = "com.kurogame.punishing.grayraven.jp";
+            if (android && androidRegion is not null)
+                package = CanonicalAndroidPackage(androidRegion);
             string version = GetRouteValue(ctx, "version");
             bool currentClient = IsVersionAtLeast(version, 4, 5, 0);
             string publicHttpOrigin = PublicHttpOrigin(ctx);
@@ -99,6 +99,12 @@ namespace AscNet.SDKServer.Controllers
             string serializedObject = TsvTool.SerializeObject(remoteConfigs);
             return serializedObject;
         }
+
+        private static string CanonicalAndroidPackage(string region) => region switch
+        {
+            "cn" => "com.kurogame.haru.kuro",
+            _ => $"com.kurogame.punishing.grayraven.{region}"
+        };
 
         // A regional package's gate is /api/Login/Login-<region> so the game server learns which region's tables its client has
         // (ClientRegions); the rows stay region-neutral (`{origin}/api/Login/Login`) and CN rows already name Login-cn.
@@ -223,10 +229,16 @@ namespace AscNet.SDKServer.Controllers
 
         private static bool TryGetNoticeVersionDirectory(string version, out string versionDirectory)
         {
-            string? newest = null;
-            foreach (string candidate in NoticeVersionDirectories())
+            string noticesRoot = JsonSnapshot.ResolveDirectoryPath(Path.Combine("Configs", "Notices"));
+            if (!Directory.Exists(noticesRoot))
             {
-                newest ??= candidate; // version sets come first, newest first
+                versionDirectory = string.Empty;
+                return false;
+            }
+
+            string[] topDirectories = Directory.GetDirectories(noticesRoot);
+            foreach (string candidate in topDirectories)
+            {
                 if (string.Equals(Path.GetFileName(candidate), version, StringComparison.OrdinalIgnoreCase))
                 {
                     versionDirectory = candidate;
@@ -235,17 +247,36 @@ namespace AscNet.SDKServer.Controllers
             }
 
             // A client one build ahead of the curated notice set (the Android client asks for 4.9.1 while the notices are
-            // 4.9.0) keeps the newest published set rather than losing every notice; HandleConfigRequest resolves an
-            // unknown version to the newest configuration the same way. Only a plain version string may take that route:
-            // anything else stays a miss so a traversal or junk route value cannot reach a fixture.
-            if (newest is null || !VersionSegmentPattern.IsMatch(version))
+            // 4.9.0) keeps the newest published set that is not newer than its own version rather than losing every
+            // notice; HandleConfigRequest resolves an unknown version to an older configuration the same way. Only a
+            // plain version string may take that route: anything else stays a miss so a traversal or junk route value
+            // cannot reach a fixture.
+            if (VersionSegmentPattern.IsMatch(version) && Version.TryParse(version, out Version? requestedVersion))
             {
-                versionDirectory = string.Empty;
-                return false;
+                string? bestMatch = null;
+                Version? bestVersion = null;
+                foreach (string candidate in topDirectories)
+                {
+                    if (!Version.TryParse(Path.GetFileName(candidate), out Version? candidateVersion))
+                        continue;
+                    if (candidateVersion.CompareTo(requestedVersion) > 0)
+                        continue;
+                    if (bestVersion is null || candidateVersion.CompareTo(bestVersion) > 0)
+                    {
+                        bestVersion = candidateVersion;
+                        bestMatch = candidate;
+                    }
+                }
+
+                if (bestMatch is not null)
+                {
+                    versionDirectory = bestMatch;
+                    return true;
+                }
             }
 
-            versionDirectory = newest;
-            return true;
+            versionDirectory = string.Empty;
+            return false;
         }
 
         private static bool TryBuildNoticeHtml(string fileName, out string html)

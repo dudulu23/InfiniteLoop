@@ -9,6 +9,38 @@ This is a fan project, not an official service. Everything runs locally: your pr
 
 > **InfiniteLoop is free.** It runs on your own PC, and the only official source is this repository and its [releases](https://github.com/reiserFSs/InfiniteLoop/releases). If anyone charged you to play, to download it, or for access to a server they run, you were scammed. Please [report it](https://github.com/reiserFSs/InfiniteLoop/issues/new/choose) or tell us on [Discord](https://discord.gg/UVzx3rRkdK).
 
+## 本仓库的修改（相对上游 reiserFSs/InfiniteLoop）
+
+本仓库是上游 InfiniteLoop 的本地化分支：玩法、数据表和协议实现持续跟随上游，另外补了几块本地化能力。以下内容都在本分支的提交里，上游原有的英文说明继续适用。
+
+**存储：改用 SQLite 单文件后端，不再需要 MongoDB**
+- `AscNet.Common/Storage/Local` 在 SQLite 之上实现了 `IMongoClient` / `IMongoDatabase` / `IMongoCollection<T>`，所以持久化模型和请求处理器一行未改，换掉的只是 `Common.db` 背后的后端。
+- 存档就是一个 SQLite 文件（`Configs/config.json` 的 `Database.Path`，默认 `../save/asc_net.db`），服务端停掉后单文件即可备份、拷贝到别的机器。
+
+**Android 免 Termux 方案：服务端直接跑在 APK 里**
+- `AscNet.Android` 把服务端放进 App 进程：Kestrel 负责 SDK/HTTP 8080，游戏 TCP 2335，`ClientBridge` 在 8081 扮演 PC 上 `proxy.py` 的角色（`CONNECT` 明文隧道，只改写 `config.tab`）。
+- 资源打包成 `ascnet-resources.zip`，首次启动解压到 `files/server/Resources`；存档在 `files/server/asc_net.db`，配置由 `ASCNET_CONFIG` 指向自动生成的 `ascnet-config.json`。
+- 这条路径与上游 README 里的 Termux + MongoDB + relay 方式并存，两者互不影响。
+
+**手机客户端连回 PC：`AscNet.Connector`**
+- 独立连接器 App：在 loopback 上转发 8082（mitm 代理）、8083（SOCKS5），ZeroTier 模式下再由 libzt 持有 2335 游戏服。它不使用 VpnService，VPN 槽留给 sing-box。
+- 无 root 手机让客户端信任用户 CA 的完整步骤见 [Docs/android-no-root.md](Docs/android-no-root.md)：`Scripts/repack-android-client.ps1` 只替换 `network_security_config.xml` 后重签（不碰 dex/manifest/资源），`Scripts/make-mitm-certs.ps1` 与 `Scripts/CertGen` 负责生成 CA。
+
+**控制面板：`gui/ascnet_console.py`**（双击 `gui/AscNet控制台.bat` 启动）
+- 一键启动服务端与代理、代理开关、本地 CDN 镜像（8090）、批量抓取 CDN 资源、打包 APK、数据库统计、归档日志。
+- 关面板前会合并 WAL，保证磁盘上单独一个 `.db` 就是完整存档。
+
+**导出 APK：`Scripts/build-apk.ps1`**
+- 一条命令产出 `dist/AscNet.apk`：每次清 `obj/bin` 全量打包（增量会留下与 dex 不匹配的 `libxamarin-app.so`，装上去就崩）、使用 `AscNet.Android/signing.props` 的固定签名以支持覆盖安装、arm64 单 ABI。
+- 版本号 = 服务器版本 + 构建时间（`ApplicationDisplayVersion`），`versionCode` 用 `yyMMddHH` 单调递增；覆盖安装后 App 依据安装时间重新解压资源，避免旧 `Resources` 残留。
+
+**其他本地数据**
+- 涂装（coating）放送与商店目录：`AscNet.GameServer/Game/Coating*Catalog.cs` + `Resources/Configs/coating_*.json`，属于 AscNet 本地策略，不是从客户端还原的数据。
+- 本地 CDN 镜像：`cdn_mirror.py` + `Scripts/fetch_cdn_tree.py`，让旧 build 在官方下线资源后仍能下载和安装。
+- 历史改动核对记录见 [Docs/local-changes.md](Docs/local-changes.md)（中文）。
+
+**与上游同步**：定期 `git merge origin/master`，当前分支已包含上游 4.9.1 表数据、4.9 周年预热活动（Time Trace）、登录推送与条件/任务等更新。
+
 ## What you need
 
 - A Windows 10/11 PC (64-bit). macOS and Linux work through CrossOver or Wine.

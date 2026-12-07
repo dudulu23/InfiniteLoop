@@ -319,6 +319,12 @@ namespace AscNet.GameServer.Handlers
         public static void ReconnectRequestHandler(Session session, Packet.Request packet)
         {
             ReconnectRequest request = packet.Deserialize<ReconnectRequest>();
+            // Mark any matching live session superseded in-memory BEFORE Player.FromToken queries MongoDB
+            // so slow DB lookups on mobile cannot let an old socket finish and advance ClientPacketNos.
+            Session? existingSession = FindOtherPlayerSession(session, request.PlayerId);
+            if (existingSession?.player is { } existingPlayer && existingPlayer.Token == request.Token)
+                existingSession.MarkSupersededByReconnect();
+
             Player? candidate = session.player ?? Player.FromToken(request.Token);
             if (candidate?.PlayerData.Id != request.PlayerId)
             {
@@ -328,6 +334,8 @@ namespace AscNet.GameServer.Handlers
                 }, packet.Id);
                 return;
             }
+
+            FindOtherPlayerSession(session, candidate.PlayerData.Id)?.MarkSupersededByReconnect();
 
             object opLock = Session.GetPlayerOperationLock(candidate.PlayerData.Id);
             bool contended = !Monitor.TryEnter(opLock);
@@ -352,6 +360,7 @@ namespace AscNet.GameServer.Handlers
                 Session? previousSession = FindOtherPlayerSession(session, player.PlayerData.Id);
                 if (previousSession is not null)
                 {
+                    previousSession.MarkSupersededByReconnect();
                     previousSession.SendPush(new ForceLogoutNotify { Code = 1018 });
                     previousSession.DisconnectProtocol();
                     player = Player.FromToken(request.Token);
@@ -390,6 +399,7 @@ namespace AscNet.GameServer.Handlers
                 BossModule.ReconcileReconnect(session);
                 PartnerModule.SyncArchive(session);
                 TaskModule.SeedTaskSnapshot(session);
+                session.MarkCleanReconnectState();
             }
             finally
             {
@@ -1170,28 +1180,6 @@ namespace AscNet.GameServer.Handlers
             {
                 ["ReviewActivityConfigList"] = Array.Empty<object>()
             }),
-            ["NotifyMentorData"] = SerializeStartupPayload(new Dictionary<string, object?>
-            {
-                ["PlayerType"] = 0,
-                ["Teacher"] = new Dictionary<string, object?>(),
-                ["Students"] = Array.Empty<object>(),
-                ["ApplyList"] = Array.Empty<object>(),
-                ["GraduateStudentCount"] = 0,
-                ["StageReward"] = Array.Empty<object>(),
-                ["WeeklyTaskReward"] = Array.Empty<object>(),
-                ["WeeklyTaskCompleteCount"] = 0,
-                ["Tag"] = Array.Empty<object>(),
-                ["OnlineTag"] = Array.Empty<object>(),
-                ["Announcement"] = string.Empty,
-                ["DailyChangeTaskCount"] = 0,
-                ["WeeklyLevel"] = 0,
-                ["MonthlyStudentCount"] = 0,
-                ["Message"] = null
-            }),
-            ["NotifyMentorChat"] = SerializeStartupPayload(new Dictionary<string, object?>
-            {
-                ["ChatMessages"] = Array.Empty<object>()
-            }),
             ["NotifyGame2048DataDb"] = SerializeStartupPayload(BuildGame2048Payload()),
             ["NotifyGoldenMinerGameInfo"] = SerializeStartupPayload(BuildGoldenMinerPayload()),
             ["NotifyTaikoMasterData"] = SerializeStartupPayload(BuildTaikoMasterPayload()),
@@ -1649,8 +1637,7 @@ namespace AscNet.GameServer.Handlers
             SendCurrentEventTaskBatch(session, RetroArcadeTaskBatchPostSubModesC);
             SendEmptyStartupPush(session, "NotifyReviewConfig");
             PassportModule.ReconcileAndPushLogin(session);
-            SendEmptyStartupPush(session, "NotifyMentorData");
-            SendEmptyStartupPush(session, "NotifyMentorChat");
+            MentorModule.SendLoginPushes(session);
             SendEmptyStartupPush(session, "NotifyGuildData");
             session.SendPush(notifyMails);
             // Seed the home world-chat marquee during the login push stream (before the home

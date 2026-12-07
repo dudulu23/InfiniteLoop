@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
 using Android.Content;
+using Android.Content.PM;
 using AscNet.Common.Database;
 using AscNet.GameServer;
 using AscNet.GameServer.Commands;
@@ -366,8 +367,10 @@ namespace AscNet.LocalServer
             ApplyPendingImport(context);
 
             string marker = Path.Combine(root, "resources.version");
-            // VersionName changes with every repack, which is exactly when the packaged resources must be re-unpacked.
-            string expected = context.PackageManager!.GetPackageInfo(context.PackageName!, 0)!.VersionName ?? "0";
+            // The install itself identifies the bundle: VersionName is fixed across repacks, so a same-version
+            // reinstall would keep the previous Resources on disk, while LastUpdateTime changes on every install.
+            PackageInfo package = context.PackageManager!.GetPackageInfo(context.PackageName!, 0)!;
+            string expected = $"{package.VersionName ?? "0"}|{package.LastUpdateTime}";
             bool needsCopy = !File.Exists(marker) || File.ReadAllText(marker).Trim() != expected;
 
             if (needsCopy)

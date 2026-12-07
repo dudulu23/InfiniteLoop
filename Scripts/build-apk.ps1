@@ -4,7 +4,7 @@
     一条命令把 AscNet 服务端打成 Android APK（SQLite 后端，不需要 MongoDB）。
 
 .DESCRIPTION
-    产物固定输出到 dist/AscNet.apk（arm64 + x86_64 通用包），签名固定
+    产物固定输出到 dist/AscNet.apk（arm64 单 ABI），签名固定
     （见 AscNet.Android/signing.props），因此可以直接覆盖安装、存档保留。
 
     每次都是全量打包：AscNet.Android\obj/bin 先清空，资源 zip 也重打。
@@ -98,7 +98,7 @@ if (Test-Path $packer) {
     if ($LASTEXITCODE -ne 0) { Fail "资源打包失败。" }
 }
 
-Step "编译 + 打包（$Configuration, net10.0-android, arm64 + x86_64）…"
+Step "编译 + 打包（$Configuration, net10.0-android, arm64）…"
 & $dotnet publish $project `
     -f net10.0-android `
     -c $Configuration `

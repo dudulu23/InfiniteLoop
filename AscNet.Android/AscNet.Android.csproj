@@ -18,11 +18,35 @@
     <RootNamespace>AscNet.LocalServer</RootNamespace>
     <ApplicationId>com.ascnet.local</ApplicationId>
     <ApplicationTitle>AscNet 本地服务端</ApplicationTitle>
-    <ApplicationVersion>1</ApplicationVersion>
-    <ApplicationDisplayVersion>0.1</ApplicationDisplayVersion>
+    <!--
+      版本号 = 服务器版本 + 导出时间：固定版本号会让同版本 APK 覆盖安装后设备上的 Resources
+      不刷新（ServerHost 用 VersionName 判断是否需要重新解压），所以每次导出都带上构建时间。
+
+        ApplicationDisplayVersion  0.1.20261203.1530   （服务器版本 . 导出日期 . 导出时刻）
+        ApplicationVersion         26120315            （Android versionCode：必须是单调递增的
+                                                       int32，这里用 yyMMddHH，小时精度）
+
+      服务器版本通过 AscNetServerVersion 覆盖：dotnet publish ... -p:AscNetServerVersion=0.2
+      需要固定版本（例如复现某个历史产物）时同时传 -p:AscNetBuildTime=... -p:AscNetVersionCode=...
+    -->
+    <AscNetServerVersion Condition="'$(AscNetServerVersion)' == ''">0.1</AscNetServerVersion>
+    <AscNetBuildTime Condition="'$(AscNetBuildTime)' == ''">$([System.DateTime]::Now.ToString("yyyyMMdd.HHmm"))</AscNetBuildTime>
+    <AscNetVersionCode Condition="'$(AscNetVersionCode)' == ''">$([System.DateTime]::Now.ToString("yyMMddHH"))</AscNetVersionCode>
+    <ApplicationDisplayVersion>$(AscNetServerVersion).$(AscNetBuildTime)</ApplicationDisplayVersion>
+    <ApplicationVersion>$(AscNetVersionCode)</ApplicationVersion>
+    <!-- ApplicationDisplayVersion 会被 Android SDK 派生为 AssemblyVersion/FileVersion，而 yyyyMMdd
+         超过程序集版本每段 65534 的上限（CS7034）。程序集版本固定为 major.minor.0.0，
+         完整版本保留在 InformationalVersion；手机上的版本名仍由 ApplicationDisplayVersion 决定。 -->
+    <AssemblyVersion>$(AscNetServerVersion).0.0</AssemblyVersion>
+    <FileVersion>$(AscNetServerVersion).0.0</FileVersion>
+    <InformationalVersion>$(ApplicationDisplayVersion)</InformationalVersion>
     <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
-    <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
+    <!--
+      arm64 only: android-x64 was carried for emulators, and every native library (assembly store, Mono, SQLite,
+      Libmongocrypt) is packed once per ABI, so the second ABI alone was ~44 MB of the APK.
+    -->
+    <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
     <RunAOTCompilation>false</RunAOTCompilation>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
     <PublishTrimmed>false</PublishTrimmed>
@@ -68,6 +92,8 @@
     Server resources travel inside the APK as one zip: unpacking (single stream + ZipArchive) measured much faster
     than 1400+ individual AssetManager JNI calls. The zip is produced by the target below and unpacked into the
     app's files dir on first run, which is what makes later data-only updates possible without repacking.
+    pack-resources.ps1 trims Configs/Notices to the newest set's Chinese package, so the zip is ~13 MB instead of
+    ~91 MB; the PC build still copies the complete Resources tree.
   -->
   <PropertyGroup>
     <!-- Fixed path, not $(IntermediateOutputPath): that property is empty while the outer (cross-targeting)
@@ -82,8 +108,20 @@
     <AndroidAsset Include="certs\**\*" Link="certs\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <!--
+    MongoDB.Driver is only kept for the IMongo* surface that AscNet.Common.Storage.Local implements over SQLite, so
+    client-side encryption is never initialized. MongoDB.Libmongocrypt ships linux-* natives that the android-* RID
+    graph drags into the APK (about 12 MB, 5 MB compressed); drop it from the publish list. The managed assembly is
+    kept so the driver still resolves. AscNet.Common keeps its own reference, so the PC build is unchanged.
+  -->
+  <Target Name="AscNetDropLibmongocrypt" AfterTargets="ComputeResolvedFilesToPublishList" BeforeTargets="_IncludeNativeSystemLibraries">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.Filename)' == 'libmongocrypt'" />
+    </ItemGroup>
+  </Target>
+
   <Target Name="AscNetPackResources" BeforeTargets="PrepareForBuild;_CreateBaseApk;BuildApk"
-          Inputs="..\Resources\**\*" Outputs="$(AscNetResourcesZip)"
+          Inputs="..\Resources\**\*;$(MSBuildThisFileDirectory)pack-resources.ps1" Outputs="$(AscNetResourcesZip)"
           Condition="'$(DesignTimeBuild)' != 'true' and '$(TargetFramework)' != '' and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm64')">
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)pack-resources.ps1&quot; -Source &quot;$(MSBuildThisFileDirectory)..\Resources&quot; -Target &quot;$(AscNetResourcesZip)&quot;" />
   </Target>

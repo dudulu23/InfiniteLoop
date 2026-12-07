@@ -21,12 +21,35 @@ if (Test-Path $temp) { Remove-Item $temp -Force }
 $skipDirs = @('.runtime', 'bin', 'obj', 'ascnet-report')
 $skipExt = @('.log', '.pcap', '.pcapng', '.zip')
 
+# APK-only trim: this zip travels inside the app, and the on-device server serves the Chinese client, so only the
+# newest notice set's Chinese package (SDK id com.kurogame.haru.kuro) is packed (about 9 MB instead of 108 MB).
+# The other regional sets and the older version sets are left out; ConfigController.TryGetNoticeVersionDirectory
+# answers a missing version from the newest set, and TryReadNoticeFixture falls back to the version-wide set, so a
+# trimmed request yields an empty (or InfiniteLoop-only) notice list rather than an error.
+# This is packaging-only: the PC build copies the complete Resources tree (AscNet.csproj Content PreserveNewest).
+$noticePackage = 'com.kurogame.haru.kuro'
+$noticeRoot = Join-Path $source 'Configs\Notices'
+$noticeVersion = $null
+if (Test-Path $noticeRoot) {
+    $newest = Get-ChildItem $noticeRoot -Directory |
+        Where-Object { $_.Name -match '^\d+(\.\d+){1,3}$' -and (Test-Path (Join-Path $_.FullName $noticePackage)) } |
+        Sort-Object { [version]$_.Name } -Descending |
+        Select-Object -First 1
+    if ($null -ne $newest) { $noticeVersion = $newest.Name }
+}
+
+function Test-KeepFile([string[]] $parts) {
+    if ($parts.Length -lt 3 -or $parts[0] -ne 'Configs' -or $parts[1] -ne 'Notices') { return $true }
+    if ($null -eq $noticeVersion) { return $true }
+    return ($parts.Length -ge 4 -and $parts[2] -eq $noticeVersion -and $parts[3] -eq $noticePackage)
+}
+
 $files = Get-ChildItem $source -Recurse -File | Where-Object {
     $relative = $_.FullName.Substring($source.Length + 1)
     $parts = $relative.Split('\')
     $skip = $false
     foreach ($part in $parts) { if ($skipDirs -contains $part) { $skip = $true } }
-    (-not $skip) -and ($skipExt -notcontains $_.Extension.ToLower())
+    (-not $skip) -and ($skipExt -notcontains $_.Extension.ToLower()) -and (Test-KeepFile $parts)
 }
 
 $zip = [System.IO.Compression.ZipFile]::Open($temp, [System.IO.Compression.ZipArchiveMode]::Create)

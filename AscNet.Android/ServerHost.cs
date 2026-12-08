@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Android.Content;
 using Android.Content.PM;
 using AscNet.Common.Database;
@@ -33,6 +34,7 @@ namespace AscNet.LocalServer
         public const int HttpPort = 8080;
 
         private const string ResourceBundleAsset = "ascnet-resources.zip";
+        private const string ServerModsBundleAsset = "ascnet-servermods.zip";
 
         private static readonly object Gate = new();
         private static readonly Logger log = new(typeof(ServerHost), nameof(ServerHost), LogLevel.INFO, LogLevel.DEBUG);
@@ -58,6 +60,114 @@ namespace AscNet.LocalServer
         /// static string can say "未启动" while the ports are up (or the reverse), which looked like a missing
         /// status readout.
         /// </summary>
+        /// <summary>One ServerMods/ entry as shown in the app's mod dialog.</summary>
+        public readonly record struct ServerModInfo(string Id, string Name, string Description, bool Enabled);
+
+        /// <summary>Reads ServerMods/*/mod.json from the packaged/updated tree (directories starting with _ are skipped).</summary>
+        public static List<ServerModInfo> ReadMods(Context context)
+        {
+            List<ServerModInfo> mods = [];
+            string root = Path.Combine(Root(context), "ServerMods");
+            if (!Directory.Exists(root))
+                return mods;
+
+            foreach (string directory in Directory.GetDirectories(root))
+            {
+                string id = Path.GetFileName(directory);
+                if (id.StartsWith('_'))
+                    continue;
+                string manifest = Path.Combine(directory, "mod.json");
+                if (!File.Exists(manifest))
+                    continue;
+
+                try
+                {
+                    using JsonDocument document = JsonDocument.Parse(File.ReadAllText(manifest));
+                    JsonElement json = document.RootElement;
+                    mods.Add(new ServerModInfo(
+                        id,
+                        DefaultModName(json, id),
+                        DefaultModDescription(json),
+                        ModEnabled(json)));
+                }
+                catch (JsonException)
+                {
+                    mods.Add(new ServerModInfo(id, id, "mod.json 解析失败", false));
+                }
+            }
+
+            mods.Sort((left, right) => string.CompareOrdinal(left.Id, right.Id));
+            return mods;
+        }
+
+        /// <summary>Writes enabled into the mod's own mod.json; the server reads it on start or /mod reload.</summary>
+        public static void SetModEnabled(Context context, string id, bool enabled)
+        {
+            if (string.IsNullOrWhiteSpace(id) || id.IndexOfAny(['/', '\\']) >= 0 || id.StartsWith('.'))
+                throw new ArgumentException("Invalid mod id.", nameof(id));
+            WriteModEnabled(Path.Combine(Root(context), "ServerMods", id), enabled);
+        }
+
+        private static string DefaultModName(JsonElement json, string fallback) =>
+            json.TryGetProperty("name", out JsonElement value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString() ?? fallback
+                : fallback;
+
+        private static string DefaultModDescription(JsonElement json) =>
+            json.TryGetProperty("description", out JsonElement value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString() ?? string.Empty
+                : string.Empty;
+
+        private static bool ModEnabled(JsonElement json) =>
+            !json.TryGetProperty("enabled", out JsonElement value) || value.ValueKind != JsonValueKind.False;
+
+        private static Dictionary<string, bool> ReadModEnabledFlags(string root)
+        {
+            Dictionary<string, bool> flags = new(StringComparer.Ordinal);
+            if (!Directory.Exists(root))
+                return flags;
+
+            foreach (string directory in Directory.GetDirectories(root))
+            {
+                string manifest = Path.Combine(directory, "mod.json");
+                if (!File.Exists(manifest))
+                    continue;
+                try
+                {
+                    using JsonDocument document = JsonDocument.Parse(File.ReadAllText(manifest));
+                    flags[Path.GetFileName(directory)] = ModEnabled(document.RootElement);
+                }
+                catch (JsonException)
+                {
+                    // A broken manifest is rewritten by the new bundle; nothing to preserve.
+                }
+            }
+
+            return flags;
+        }
+
+        private static void WriteModEnabled(string directory, bool enabled)
+        {
+            string manifest = Path.Combine(directory, "mod.json");
+            if (!File.Exists(manifest))
+                return;
+
+            JsonNode? node;
+            try
+            {
+                node = JsonNode.Parse(File.ReadAllText(manifest));
+            }
+            catch (JsonException)
+            {
+                return;
+            }
+
+            if (node is not JsonObject document)
+                return;
+            document["enabled"] = enabled;
+            File.WriteAllText(manifest, document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + Environment.NewLine);
+        }
+
         public static (bool Tcp, bool Http, bool Bridge) Probe(int timeoutMs = 250) =>
             (ProbePort(GamePort, timeoutMs), ProbePort(HttpPort, timeoutMs), ProbePort(ClientBridge.Port, timeoutMs));
 
@@ -388,6 +498,12 @@ namespace AscNet.LocalServer
             if (Directory.Exists(bundledConfigs))
                 MirrorDirectory(bundledConfigs, Path.Combine(root, "Configs"), overwrite: needsCopy);
 
+            if (needsCopy)
+            {
+                Status = "解包服务器 mod…";
+                UnpackServerMods(context, Path.Combine(root, "ServerMods"));
+            }
+
             CopyCertificates(context, Path.Combine(root, "certs"));
         }
 
@@ -395,16 +511,35 @@ namespace AscNet.LocalServer
         {
             // One bundle (a single asset stream) instead of 1400+ per-file JNI calls; measured roughly 3x faster.
             string? bundle = context.Assets!.List(string.Empty)?.FirstOrDefault(name => name == ResourceBundleAsset);
-
             if (bundle is null)
             {
                 CopyAssets(context, "Resources", target);
                 return;
             }
 
-            string cached = Path.Combine(context.CacheDir!.AbsolutePath, ResourceBundleAsset);
-            Status = "读取资源包…";
-            using (Stream? input = context.Assets.Open(ResourceBundleAsset))
+            ExtractBundle(context, ResourceBundleAsset, target, "解包资源", 100);
+        }
+
+        /// <summary>
+        /// Unpacks the shipped ServerMods/ next to Resources. A device-side <c>enabled</c> choice survives the
+        /// update: the previous flags are read first and written back after extraction.
+        /// </summary>
+        private static void UnpackServerMods(Context context, string target)
+        {
+            string? bundle = context.Assets?.List(string.Empty)?.FirstOrDefault(name => name == ServerModsBundleAsset);
+            if (bundle is null)
+                return;   // APK built without ServerMods: keep whatever the device already has.
+
+            Dictionary<string, bool> enabled = ReadModEnabledFlags(target);
+            ExtractBundle(context, ServerModsBundleAsset, target, "解包服务器 mod", 100);
+            foreach ((string id, bool value) in enabled)
+                WriteModEnabled(Path.Combine(target, id), value);
+        }
+
+        private static void ExtractBundle(Context context, string asset, string target, string label, int progressStep)
+        {
+            string cached = Path.Combine(context.CacheDir!.AbsolutePath, asset);
+            using (Stream? input = context.Assets!.Open(asset))
             using (FileStream output = File.Create(cached))
             {
                 input!.CopyTo(output);
@@ -424,11 +559,11 @@ namespace AscNet.LocalServer
                     Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                     entry.ExtractToFile(destination, overwrite: true);
 
-                    if (++done % 100 == 0)
-                        Status = $"解包资源 {done}/{total}";
+                    if (++done % progressStep == 0)
+                        Status = $"{label} {done}/{total}";
                 }
 
-                Status = $"解包完成（{total} 个文件）";
+                Status = $"{label}完成（{total} 个文件）";
             }
 
             try

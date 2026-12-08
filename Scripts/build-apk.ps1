@@ -96,6 +96,17 @@ if (Test-Path $packer) {
     Step "打包资源 → ascnet-resources.zip"
     & powershell -NoProfile -ExecutionPolicy Bypass -File $packer -Source (Join-Path $repo "Resources") -Target $bundle
     if ($LASTEXITCODE -ne 0) { Fail "资源打包失败。" }
+
+    # 服务器 mod 单独打一个包：装机后解到 <files>/server/ServerMods，App 里的「服务器 Mod」开关直接改 mod.json。
+    $modsSource = Join-Path $repo "ServerMods"
+    $modsBundle = Join-Path $repo "AscNet.Android\obj\ascnet-servermods.zip"
+    if (Test-Path $modsSource) {
+        Step "打包服务器 mod → ascnet-servermods.zip"
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $packer -Source $modsSource -Target $modsBundle
+        if ($LASTEXITCODE -ne 0) { Fail "服务器 mod 打包失败。" }
+    } else {
+        Step "没有 ServerMods/ 目录，跳过服务器 mod 打包"
+    }
 }
 
 Step "编译 + 打包（$Configuration, net10.0-android, arm64）…"

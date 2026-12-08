@@ -31,6 +31,7 @@ namespace AscNet.LocalServer
         private Button? exportButton;
         private Button? importButton;
         private Button? accessButton;
+        private Button? modsButton;
         private bool saveAccess;
         private Handler? handler;
         private Action? tick;
@@ -72,6 +73,11 @@ namespace AscNet.LocalServer
             accessButton = Button("授权「下载/acsNet存档」", (_, _) => RequestSaveAccess());
             accessButton.SetAllCaps(false);   // the material button style would turn acsNet into ACSNET
             layout.AddView(accessButton);
+
+            // Server-side mods (ServerMods/) are shipped in the APK; this lists them and writes mod.json,
+            // so a switch does not need adb on the device.
+            modsButton = Button("服务器 Mod", (_, _) => ShowMods());
+            layout.AddView(modsButton);
 
             paths = new TextView(this) { TextSize = 12 };
             layout.AddView(paths, new LinearLayout.LayoutParams(
@@ -271,6 +277,57 @@ namespace AscNet.LocalServer
             intent.AddFlags(ActivityFlags.NewTask);
             StartActivity(intent);
             global::Android.OS.Process.KillProcess(global::Android.OS.Process.MyPid());
+        }
+
+        private void ShowMods()
+        {
+            List<ServerHost.ServerModInfo> mods = ServerHost.ReadMods(this);
+            var scroll = new ScrollView(this);
+            var list = new LinearLayout(this) { Orientation = Orientation.Vertical };
+            int pad = (int)(16 * (Resources?.DisplayMetrics?.Density ?? 1f));
+            list.SetPadding(pad, pad, pad, pad);
+
+            if (mods.Count == 0)
+            {
+                var empty = new TextView(this) { Text = "这个 APK 里没有打包 ServerMods/。" };
+                list.AddView(empty);
+            }
+
+            foreach (ServerHost.ServerModInfo mod in mods)
+            {
+                var check = new CheckBox(this) { Checked = mod.Enabled };
+                check.Text = string.IsNullOrEmpty(mod.Description) ? mod.Name : mod.Name + "\n" + mod.Description;
+                check.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 14);
+                check.CheckedChange += (_, args) =>
+                {
+                    try
+                    {
+                        ServerHost.SetModEnabled(this, mod.Id, args.IsChecked);
+                        Toast.MakeText(this, $"{(args.IsChecked ? "已开启" : "已关闭")} {mod.Id}，重启服务端生效",
+                            ToastLength.Short)?.Show();
+                    }
+                    catch (Exception error)
+                    {
+                        Alert("写入失败", $"{mod.Id}/mod.json：{error.Message}");
+                    }
+                };
+                list.AddView(check);
+            }
+
+            var note = new TextView(this)
+            {
+                Text = "切换后重启服务端生效；卡池与商店目录在启动时构建，纯数据也可在游戏内用 /mod reload。",
+            };
+            note.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12);
+            note.SetPadding(0, pad, 0, 0);
+            list.AddView(note);
+
+            scroll.AddView(list);
+            var builder = new AlertDialog.Builder(this);
+            builder.SetTitle("服务器 Mod");
+            builder.SetView(scroll);
+            builder.SetPositiveButton("关闭", (_, _) => { });
+            builder.Show();
         }
 
         private void Alert(string title, string message, Action? afterOk = null)

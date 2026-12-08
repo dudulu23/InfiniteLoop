@@ -292,7 +292,7 @@ namespace AscNet.Common.Storage.Local
                 if (index < 0)
                 {
                     if (options?.IsUpsert != true)
-                        return Task.FromResult(default(TProjection));
+                        return Task.FromResult<TProjection>(default!);
 
                     BsonDocument created = BsonUpdate.Apply(NewDocumentFromFilter(renderedFilter), renderedUpdate, isInsert: true);
                     EnsureId(created, default);
@@ -473,6 +473,7 @@ namespace AscNet.Common.Storage.Local
         private static bool IsFieldReference(BsonValue value) =>
             value.IsString && value.AsString.Length > 1 && value.AsString[0] == '$';
 
+        [Obsolete("MongoDB legacy overload; the Local store serves the same data through CountDocumentsAsync.")]
         public override Task<long> CountAsync(
             FilterDefinition<TDocument> filter,
             CountOptions? options = null,
@@ -498,12 +499,15 @@ namespace AscNet.Common.Storage.Local
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException("Local store does not implement FindOneAndReplace.");
 
+#pragma warning disable CS0618 // MapReduceOptions is obsolete but is part of the MongoDB surface being implemented.
+        [Obsolete("Use Aggregation pipeline instead.")]
         public override Task<IAsyncCursor<TResult>> MapReduceAsync<TResult>(
             BsonJavaScript map,
             BsonJavaScript reduce,
             MapReduceOptions<TDocument, TResult>? options = null,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException("Local store does not implement map/reduce.");
+#pragma warning restore CS0618
 
         public override IFilteredMongoCollection<TDerivedDocument> OfType<TDerivedDocument>() =>
             throw new NotSupportedException("Local store does not implement OfType.");
@@ -555,6 +559,7 @@ namespace AscNet.Common.Storage.Local
             CancellationToken cancellationToken = default) =>
             ReplaceOneAsync(filter, replacement, options, cancellationToken).GetAwaiter().GetResult();
 
+        [Obsolete("MongoDB legacy overload; use the ReplaceOptions overload.")]
         public override ReplaceOneResult ReplaceOne(
             FilterDefinition<TDocument> filter,
             TDocument replacement,

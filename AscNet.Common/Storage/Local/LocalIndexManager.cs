@@ -74,6 +74,7 @@ namespace AscNet.Common.Storage.Local
         public override string CreateOne(CreateIndexModel<TDocument> model, CreateOneIndexOptions? options = null, CancellationToken cancellationToken = default) =>
             CreateOneAsync(model, options, cancellationToken).GetAwaiter().GetResult();
 
+        [Obsolete("MongoDB legacy overload; use CreateOne(CreateIndexModel).")]
         public override string CreateOne(IndexKeysDefinition<TDocument> keys, CreateIndexOptions? options = null, CancellationToken cancellationToken = default) =>
             CreateOne(new CreateIndexModel<TDocument>(keys, options), null, cancellationToken);
 

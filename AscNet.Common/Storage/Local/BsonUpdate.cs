@@ -374,7 +374,7 @@ namespace AscNet.Common.Storage.Local
         }
 
         private static BsonValue GetOrZero(BsonDocument document, string path) =>
-            TryGetValue(document, path, out BsonValue value) && value.IsNumeric ? value : BsonInt32.Zero;
+            TryGetValue(document, path, out BsonValue value) && value.IsNumeric ? value : (BsonInt32)0;
 
         private static BsonValue Add(BsonValue left, BsonValue right) => left.BsonType switch
         {

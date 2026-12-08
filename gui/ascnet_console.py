@@ -25,9 +25,9 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QObject, Signal
 from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
-    QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+    QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 APP_TITLE = "AscNet 控制台"
@@ -837,6 +837,184 @@ class Bridge(QObject):
     apk_done = Signal(bool, str)
 
 
+# ---------------------------------------------------------------- 服务器 mod
+# 弹框直接读写 ServerMods/<id>/mod.json；服务端在启动时读取，纯数据可 /mod reload。
+SERVER_MODS_DIR = BASE / "ServerMods"
+
+
+def _mod_part_size(path: Path) -> tuple[int, int]:
+    """返回 (表覆盖条数, 配置补丁数)；解析失败按 0 计。"""
+    if not path.exists():
+        return 0, 0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return 0, 0
+    if path.name == "configs.json":
+        return 0, len(data) if isinstance(data, dict) else 0
+    rows = 0
+    if isinstance(data, dict):
+        for section in ("update", "append"):
+            part = data.get(section)
+            if isinstance(part, dict):
+                for value in part.values():
+                    rows += len(value) if isinstance(value, (dict, list)) else 0
+    return rows, 0
+
+
+def read_server_mods() -> list[dict]:
+    """读取 ServerMods/ 下的 mod（目录名即 id，_ 开头的目录忽略）。"""
+    mods: list[dict] = []
+    if not SERVER_MODS_DIR.is_dir():
+        return mods
+    for directory in sorted(SERVER_MODS_DIR.iterdir(), key=lambda item: item.name.lower()):
+        if not directory.is_dir() or directory.name.startswith("_"):
+            continue
+        manifest = directory / "mod.json"
+        if not manifest.exists():
+            continue
+        entry = {
+            "id": directory.name, "path": directory, "name": directory.name,
+            "description": "", "enabled": False, "features": [], "tables": 0, "configs": 0, "broken": False,
+        }
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            entry.update(description=f"mod.json 读取失败：{exc}", broken=True)
+            mods.append(entry)
+            continue
+        tables, _ = _mod_part_size(directory / "tables.json")
+        _, configs = _mod_part_size(directory / "configs.json")
+        entry.update(
+            name=str(data.get("name") or directory.name),
+            description=str(data.get("description") or ""),
+            enabled=bool(data.get("enabled", True)),
+            features=[str(value) for value in data.get("features") or []],
+            tables=tables,
+            configs=configs,
+        )
+        mods.append(entry)
+    return mods
+
+
+def set_server_mod_enabled(directory: Path, enabled: bool) -> None:
+    """把 enabled 写回该 mod 的 mod.json，保留其它字段。"""
+    manifest = directory / "mod.json"
+    data = json.loads(manifest.read_text(encoding="utf-8-sig")) if manifest.exists() else {}
+    data["enabled"] = bool(enabled)
+    manifest.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+class ServerModsDialog(QDialog):
+    """服务器 Mod 弹框：列出 ServerMods/，切换 enabled 并刷新。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("服务器 Mod")
+        self.setMinimumSize(720, 460)
+        self._mods: list[dict] = []
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        path = QLabel(f"目录：{SERVER_MODS_DIR}")
+        path.setObjectName("hint")
+        path.setWordWrap(True)
+        layout.addWidget(path)
+
+        self.list = QListWidget()
+        self.list.currentRowChanged.connect(self._update_detail)
+        layout.addWidget(self.list, 1)
+
+        self.detail = QLabel("—")
+        self.detail.setObjectName("hint")
+        self.detail.setWordWrap(True)
+        self.detail.setMinimumHeight(56)
+        layout.addWidget(self.detail)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        self.toggle_button = QPushButton("启用 / 停用")
+        self.toggle_button.setFixedHeight(34)
+        self.toggle_button.setCursor(Qt.PointingHandCursor)
+        self.toggle_button.clicked.connect(self.toggle_current)
+        buttons.addWidget(self.toggle_button)
+        refresh = QPushButton("刷新")
+        refresh.setFixedHeight(34)
+        refresh.setCursor(Qt.PointingHandCursor)
+        refresh.clicked.connect(self.reload)
+        buttons.addWidget(refresh)
+        buttons.addStretch(1)
+        close = QPushButton("关闭")
+        close.setFixedHeight(34)
+        close.setCursor(Qt.PointingHandCursor)
+        close.clicked.connect(self.close)
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
+
+        tip = QLabel("纯数据改动可用服务端 /mod reload；卡池与商店目录在服务端启动时构建，需重启服务端。")
+        tip.setObjectName("hint")
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+
+        self.reload()
+
+    def reload(self) -> None:
+        current = self.current_id()
+        self._mods = read_server_mods()
+        self.list.blockSignals(True)
+        self.list.clear()
+        for mod in self._mods:
+            state = "开" if mod["enabled"] else "关"
+            self.list.addItem(QListWidgetItem(f"[{state}] {mod['id']} — {mod['name']}"))
+        self.list.blockSignals(False)
+        if current:
+            for row, mod in enumerate(self._mods):
+                if mod["id"] == current:
+                    self.list.setCurrentRow(row)
+                    break
+        if self.list.currentRow() < 0 and self._mods:
+            self.list.setCurrentRow(0)
+        self._update_detail()
+
+    def current_id(self) -> str | None:
+        mod = self.current_mod()
+        return mod["id"] if mod else None
+
+    def current_mod(self) -> dict | None:
+        row = self.list.currentRow()
+        return self._mods[row] if 0 <= row < len(self._mods) else None
+
+    def _update_detail(self) -> None:
+        mod = self.current_mod()
+        if mod is None:
+            self.detail.setText("没有 ServerMods/ 目录，或目录里没有可用的 mod。")
+            self.toggle_button.setEnabled(False)
+            return
+        self.toggle_button.setEnabled(True)
+        parts = [(mod["description"] or "").rstrip("。.") or "（无说明）"]
+        if mod["features"]:
+            parts.append("特性 " + "、".join(mod["features"]))
+        if mod["tables"]:
+            parts.append(f"表 {mod['tables']} 条")
+        if mod["configs"]:
+            parts.append(f"配置 {mod['configs']} 处")
+        self.detail.setText("；".join(parts))
+
+    def toggle_current(self) -> None:
+        mod = self.current_mod()
+        if mod is None:
+            return
+        enable = not mod["enabled"]
+        try:
+            set_server_mod_enabled(mod["path"], enable)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, APP_TITLE, f"写入 {mod['id']}/mod.json 失败：{exc}")
+            return
+        self.reload()
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -860,6 +1038,7 @@ class MainWindow(QMainWindow):
         # 「一键启动」先起服务端与代理，等端口就绪后再拉起游戏（以前由 start-game.ps1 负责）。
         self._pending_auto_game = False
 
+        self._mods_dialog: ServerModsDialog | None = None
         self._build_ui()
         self._apply_style()
         self._apply_mirror_label()
@@ -924,6 +1103,7 @@ class MainWindow(QMainWindow):
             self._add_button(switches, "mirror_toggle", "开启本地镜像", self.action_toggle_mirror)
             self._add_button(switches, "archive_log", "归档日志", self.action_archive_log)
             self._add_button(switches, "build_apk", "打包 APK", self.action_build_apk)
+            self._add_button(switches, "server_mods", "服务器 Mod", self.action_open_mods)
         switches.addStretch(1)
         layout.addLayout(switches)
 
@@ -1211,6 +1391,17 @@ class MainWindow(QMainWindow):
             self.buttons["stop_client"].setVisible(game_up)
 
     # ---------- 日志 ----------
+    # ---------- 服务器 mod ----------
+    def action_open_mods(self) -> None:
+        """弹出服务器 mod 管理框（不占主界面）。"""
+        if self._mods_dialog is None:
+            self._mods_dialog = ServerModsDialog(self)
+        else:
+            self._mods_dialog.reload()
+        self._mods_dialog.show()
+        self._mods_dialog.raise_()
+        self._mods_dialog.activateWindow()
+
     def _attach_log(self, path: Path) -> None:
         """接管一个日志文件：从当前末尾开始跟，不回放历史内容。"""
         self._log_file = path

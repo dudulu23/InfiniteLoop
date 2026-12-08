@@ -476,6 +476,11 @@ namespace AscNet.Test
                     ValidateLoginStallCompatibility();
                     return;
                 }
+                if (args.Contains("--server-mods-only"))
+                {
+                    Step("ValidateServerMods", () => ValidateServerMods());
+                    return;
+                }
                 if (args.Contains("--region-tables-only"))
                 {
                     ValidateRegionTablesCompatibility();
@@ -1800,6 +1805,8 @@ namespace AscNet.Test
                 Step("ValidatePublicHostingHardening", () => ValidatePublicHostingHardening());
                 Step("ValidateSdkAndCoreRpcCompatibility", () => ValidateSdkAndCoreRpcCompatibility());
                 Step("ValidateRelogPersistenceCompatibility", () => ValidateRelogPersistenceCompatibility());
+                // Last: the mod check swaps the ServerMods root and clears the table cache.
+                Step("ValidateServerMods", () => ValidateServerMods());
                 if (keepGoingFailures > 0)
                     Environment.ExitCode = 1;
             }

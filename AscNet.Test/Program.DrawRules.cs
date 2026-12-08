@@ -98,20 +98,25 @@ internal partial class Program
             "fixed-pity draw keeps an available law");
 
         // The live DrawDraw path runs group-1 member draws through the shared pity
-        // engine: first S on pull 40, then every 60, A-or-better every 10.
+        // engine: first S on the rule's first guarantee, then every recurring limit,
+        // A-or-better every 10. The limits come from the effective rule row, so a
+        // ServerMods override changes the expectation with the data.
+        DrawServerRuleTable memberRule = TableReaderV2.Parse<DrawServerRuleTable>().Single(rule => rule.GroupId == 1);
+        int memberFirstLimit = memberRule.FirstPity;
+        int memberRecurringLimit = memberRule.PityMax;
         Player p = new();
         PlayerDrawPityRound memberRound = (PlayerDrawPityRound)Call("GetPityRound", p, member, new DrawFixedRandom(0))!;
-        AssertEqual(40, memberRound.Limit, "member first guarantee limit");
+        AssertEqual(memberFirstLimit, memberRound.Limit, "member first guarantee limit");
         memberRound.Misses = memberRound.Limit - 1;
         RewardGoods memberS = ((List<RewardGoods>)Call("DrawDraw", p, member.Id, 0)!).Single();
         AssertEqual((int)RewardType.Character, memberS.RewardType, "member first pity returns a character");
         AssertEqual(3, CharacterMinQuality(memberS.TemplateId), "member first pity returns an S");
-        AssertEqual(60, memberRound.Limit, "member guarantee switches to 60 after first S");
+        AssertEqual(memberRecurringLimit, memberRound.Limit, "member guarantee switches to the recurring limit after first S");
         AssertEqual(0, memberRound.Misses, "member S resets the round");
-        memberRound.Misses = 59;
+        memberRound.Misses = memberRecurringLimit - 1;
         memberS = ((List<RewardGoods>)Call("DrawDraw", p, member.Id, 0)!).Single();
-        AssertEqual(3, CharacterMinQuality(memberS.TemplateId), "member recurring pity returns an S at 60");
-        AssertEqual(60, memberRound.Limit, "member guarantee remains 60");
+        AssertEqual(3, CharacterMinQuality(memberS.TemplateId), "member recurring pity returns an S at the recurring limit");
+        AssertEqual(memberRecurringLimit, memberRound.Limit, "member guarantee remains at the recurring limit");
         memberRound.Misses = 0;
         memberRound.LowerMisses = 9;
         RewardGoods memberLower = ((List<RewardGoods>)Call("DrawDraw", p, member.Id, 0)!).Single();
@@ -130,7 +135,7 @@ internal partial class Program
         p.DrawState.PityCountByGroup[1] = 119;
         memberRound = (PlayerDrawPityRound)Call("GetPityRound", p, member, new DrawFixedRandom(0))!;
         AssertEqual(59, memberRound.Misses, "member legacy progress keeps the partial cycle");
-        AssertEqual(60, memberRound.Limit, "member legacy progress inherits recurring limit");
+        AssertEqual(memberRecurringLimit, memberRound.Limit, "member legacy progress inherits recurring limit");
         AssertEqual(0, memberRound.LowerMisses, "member legacy progress starts lower pity at zero");
 
         foreach (DrawInfo d in new[] { weapon, Template(12) })
@@ -227,12 +232,12 @@ internal partial class Program
             AssertEqual(savedCount, playerSaves.ReplaceOneCalls, "already-persisted pity needs no rewrite");
 
             // Live member draw through the request handler: the first S guarantee
-            // lands on pull 40, the response advertises the post-first 60 limit, and
-            // the Fate draw rejects at the catalog boundary.
+            // lands on the rule's first guarantee, the response advertises the
+            // post-first recurring limit, and the Fate draw rejects at the catalog boundary.
             DrawInfo memberDraw = ((List<DrawInfo>)Call("GetDrawInfosByGroup", 1, new Player())!).First();
             harness.Session.player = CreateDrawCompatibilityPlayer(uid);
             harness.Session.inventory.Items.Add(new Item { Id = memberDraw.UseItemId, Count = memberDraw.UseItemCount * 2 });
-            harness.Session.player.DrawState.PityRounds[1] = new PlayerDrawPityRound { Misses = 39, Limit = 40 };
+            harness.Session.player.DrawState.PityRounds[1] = new PlayerDrawPityRound { Misses = memberFirstLimit - 1, Limit = memberFirstLimit };
             const int memberPacket = 47_193;
             InvokeRegisteredRequestHandler(nameof(DrawDrawCardRequest), harness.Session, memberPacket,
                 new DrawDrawCardRequest { DrawId = memberDraw.Id, Count = 1 });
@@ -242,8 +247,8 @@ internal partial class Program
             RewardGoods memberGranted = memberResponse.RewardGoodsList.Single();
             AssertEqual(3, CharacterMinQuality(memberGranted.ConvertFrom > 0 ? memberGranted.ConvertFrom : memberGranted.TemplateId),
                 "member handler first guarantee grants S");
-            AssertEqual(60, memberResponse.ClientDrawInfo!.MaxBottomTimes, "member handler advertises recurring limit after first S");
-            AssertEqual(60, memberResponse.ClientDrawInfo!.BottomTimes, "member handler resets remaining pity");
+            AssertEqual(memberRecurringLimit, memberResponse.ClientDrawInfo!.MaxBottomTimes, "member handler advertises recurring limit after first S");
+            AssertEqual(memberRecurringLimit, memberResponse.ClientDrawInfo!.BottomTimes, "member handler resets remaining pity");
 
             const int fatePacket = 47_194;
             InvokeRegisteredRequestHandler(nameof(DrawDrawCardRequest), harness.Session, fatePacket,

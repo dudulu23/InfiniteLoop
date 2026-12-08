@@ -1,0 +1,12 @@
+{
+  "update": {
+    "DrawServerRule": {
+      "1": { "FirstPity": 40 }
+    }
+  },
+  "append": {
+    "DrawServerCatalog": [
+      { "Id": 900001, "GroupId": 4, "Category": "Weapon", "TargetId": 2396001, "StartTime": 0, "EndTime": 0, "MaxBottomTimes": 30, "Tag": 1, "Type": 0, "Priority": 500, "Order": 1, "Source": "" }
+    ]
+  }
+}

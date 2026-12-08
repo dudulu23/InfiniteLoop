@@ -76,8 +76,10 @@ namespace AscNet.GameServer.Handlers
         private static readonly Lazy<PurchaseCatalog> Catalog = new(() =>
         {
             PurchaseCatalog catalog = PurchaseCatalog.Load(JsonSnapshot.ResolvePath("Configs/client_purchases.json"));
-            // AscNet policy: the coating tab is derived from the current table revision, not authored by hand.
-            catalog.AddGenerated(CoatingReleaseCatalog.Build());
+            // ServerMods feature: the coating tab is derived from the current table revision instead of
+            // being authored by hand. Off leaves the catalog exactly as the static file shipped it.
+            if (Common.Mods.ServerMods.IsFeatureEnabled("shop.coating-release"))
+                catalog.AddGenerated(CoatingReleaseCatalog.Build());
             return catalog;
         });
 

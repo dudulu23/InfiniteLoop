@@ -1,0 +1,5 @@
+{
+  "name": "基础池保底 30",
+  "description": "把 DrawServerRule 组 1 的保底从 60/60/40 改成 30/30/30。关闭后回到表里的原值。",
+  "enabled": true
+}

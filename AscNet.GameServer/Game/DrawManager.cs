@@ -44,7 +44,7 @@ internal static partial class DrawManager
 
     // 4.6 retail 0801 catalog. Presentation and scheduling are server-pushed fields;
     // reward pools remain derived from the installed client tables below.
-    private static readonly DrawGroupInfo[] GroupTemplates = BuildGroupTemplates(
+    private static DrawGroupInfo[] GroupTemplates = BuildGroupTemplates(
     [
         new DrawGroupInfo
         {
@@ -332,7 +332,7 @@ internal static partial class DrawManager
         }
     ]);
 
-    private static readonly DrawInfo[] DrawTemplates = BuildDrawTemplates(
+    private static DrawInfo[] DrawTemplates = BuildDrawTemplates(
     [
         new DrawInfo
         {
@@ -5081,12 +5081,17 @@ internal static partial class DrawManager
     }
 
 
-    private static readonly Dictionary<int, DrawGroupInfo> GroupsById = GroupTemplates.ToDictionary(x => x.Id);
-    private static readonly Dictionary<int, DrawInfo> DrawsById = DrawTemplates.ToDictionary(x => x.Id);
-    private static readonly Dictionary<int, List<DrawInfo>> DrawsByGroup = DrawTemplates.GroupBy(x => x.GroupId).ToDictionary(x => x.Key, x => x.OrderBy(y => y.Id).ToList());
+    private static Dictionary<int, DrawGroupInfo> GroupsById = GroupTemplates.ToDictionary(x => x.Id);
+    private static Dictionary<int, DrawInfo> DrawsById = DrawTemplates.ToDictionary(x => x.Id);
+    private static Dictionary<int, List<DrawInfo>> DrawsByGroup = DrawTemplates.GroupBy(x => x.GroupId).ToDictionary(x => x.Key, x => x.OrderBy(y => y.Id).ToList());
 
     static DrawManager()
     {
+        // ServerMods feature: replace the hand-written catalog with the table-derived one.
+        // Off leaves the upstream catalog untouched, so removing the mod restores upstream.
+        if (Common.Mods.ServerMods.IsFeatureEnabled("draw.dynamic-catalog"))
+            ApplyDynamicCatalog();
+
         foreach (DrawGroupInfo group in GroupTemplates)
         {
             group.BottomTimes = 0;

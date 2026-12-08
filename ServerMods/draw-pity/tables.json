@@ -1,0 +1,7 @@
+{
+  "update": {
+    "DrawServerRule": {
+      "1": { "PityMin": 30, "PityMax": 30, "FirstPity": 30 }
+    }
+  }
+}

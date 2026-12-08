@@ -1,0 +1,16 @@
+{
+  "append": {
+    "DrawServerCatalog": [
+      { "Id": 352, "GroupId": 4, "Category": "Weapon", "TargetId": 2396001, "StartTime": 0, "EndTime": 0, "MaxBottomTimes": 30, "Tag": 1, "Type": 0, "Priority": 500, "Order": 1, "Source": "" },
+      { "Id": 368, "GroupId": 4, "Category": "Weapon", "TargetId": 2556001, "StartTime": 0, "EndTime": 0, "MaxBottomTimes": 30, "Tag": 1, "Type": 0, "Priority": 500, "Order": 1, "Source": "" },
+      { "Id": 369, "GroupId": 4, "Category": "Weapon", "TargetId": 2566001, "StartTime": 0, "EndTime": 0, "MaxBottomTimes": 30, "Tag": 1, "Type": 0, "Priority": 500, "Order": 1, "Source": "" },
+      { "Id": 373, "GroupId": 4, "Category": "Weapon", "TargetId": 2606001, "StartTime": 0, "EndTime": 0, "MaxBottomTimes": 30, "Tag": 1, "Type": 0, "Priority": 500, "Order": 1, "Source": "" },
+      { "Id": 378, "GroupId": 4, "Category": "Weapon", "TargetId": 2656001, "StartTime": 0, "EndTime": 0, "MaxBottomTimes": 30, "Tag": 1, "Type": 0, "Priority": 500, "Order": 1, "Source": "" },
+      { "Id": 379, "GroupId": 4, "Category": "Weapon", "TargetId": 2606001, "StartTime": 0, "EndTime": 0, "MaxBottomTimes": 30, "Tag": 1, "Type": 0, "Priority": 500, "Order": 1, "Source": "" },
+      { "Id": 7064, "GroupId": 22, "Category": "Cub", "TargetId": 16390000, "StartTime": 0, "EndTime": 0, "MaxBottomTimes": 20, "Tag": 7, "Type": 8, "Priority": 8000, "Order": 1, "Source": "" },
+      { "Id": 7065, "GroupId": 22, "Category": "Cub", "TargetId": 16340000, "StartTime": 0, "EndTime": 0, "MaxBottomTimes": 20, "Tag": 7, "Type": 8, "Priority": 8000, "Order": 1, "Source": "" },
+      { "Id": 7049, "GroupId": 22, "Category": "Cub", "TargetId": 16300000, "StartTime": 0, "EndTime": 0, "MaxBottomTimes": 20, "Tag": 7, "Type": 8, "Priority": 8000, "Order": 1, "Source": "" },
+      { "Id": 7050, "GroupId": 22, "Category": "Cub", "TargetId": 16310000, "StartTime": 0, "EndTime": 0, "MaxBottomTimes": 20, "Tag": 7, "Type": 8, "Priority": 8000, "Order": 1, "Source": "" }
+    ]
+  }
+}

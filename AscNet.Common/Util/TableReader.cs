@@ -1,4 +1,5 @@
 using AscNet.Logging;
+using AscNet.Common.Mods;
 using System.Collections.Concurrent;
 using System.Collections;
 using System.Globalization;
@@ -235,6 +236,7 @@ namespace AscNet.Common.Util
                 {
                     path = JsonSnapshot.ResolvePath(T.File);
                     ReadRows(path, result);
+                    ServerMods.ApplyTableOverrides(result, T.File);
                     c.Debug($"{typeof(T).Name} Loaded From {path}");
 
                     generation.Tables.TryAdd(typeof(T), result);

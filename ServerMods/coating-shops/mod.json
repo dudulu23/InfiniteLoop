@@ -1,0 +1,6 @@
+{
+  "name": "涂装商店货架",
+  "description": "开放 507/508/509 三家涂装店：按 coating_shop_order.json 队列倒序上架未拥有涂装，购买后自动补位；采购页涂装礼包按表版本自动生成。关闭后三家店与自动生成的礼包都不存在。",
+  "enabled": true,
+  "features": ["shop.coating-release"]
+}

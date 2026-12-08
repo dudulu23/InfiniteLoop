@@ -1,0 +1,5 @@
+{
+  "name": "Mod template",
+  "description": "Copy this folder, rename it, set enabled, then edit tables.json / configs.json. Folders starting with _ are ignored by the loader.",
+  "enabled": false
+}

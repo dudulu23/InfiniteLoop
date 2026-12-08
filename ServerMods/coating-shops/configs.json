@@ -1,0 +1,22 @@
+{
+  "Configs/client_shops.json": {
+    "507": {
+      "Id": 507, "Name": "Coating: 5-Star", "RefreshTime": 0, "ClosedTime": 0,
+      "ManualRefreshTimes": 0, "ManualResetTimesLimit": 0, "RefreshCostId": 0, "RefreshCostCount": 0,
+      "TotalBuyTimes": 0, "BuyTimesLimit": 0, "ShowIds": [3, 5], "GoodsList": [],
+      "ScreenGroupList": [4], "ConditionIds": [], "RefreshTips": null
+    },
+    "508": {
+      "Id": 508, "Name": "Coating: 6-Star", "RefreshTime": 0, "ClosedTime": 0,
+      "ManualRefreshTimes": 0, "ManualResetTimesLimit": 0, "RefreshCostId": 0, "RefreshCostCount": 0,
+      "TotalBuyTimes": 0, "BuyTimesLimit": 0, "ShowIds": [3, 5], "GoodsList": [],
+      "ScreenGroupList": [4], "ConditionIds": [], "RefreshTips": null
+    },
+    "509": {
+      "Id": 509, "Name": "Coating: Weapon", "RefreshTime": 0, "ClosedTime": 0,
+      "ManualRefreshTimes": 0, "ManualResetTimesLimit": 0, "RefreshCostId": 0, "RefreshCostCount": 0,
+      "TotalBuyTimes": 0, "BuyTimesLimit": 0, "ShowIds": [3, 5], "GoodsList": [],
+      "ScreenGroupList": [4], "ConditionIds": [], "RefreshTips": null
+    }
+  }
+}

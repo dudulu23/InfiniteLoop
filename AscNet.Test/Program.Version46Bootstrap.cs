@@ -924,7 +924,9 @@ internal partial class Program
         RewardGoods granted = response.RewardGoodsList.Single();
         AssertEqual(3, Rank(granted), "MemberTarget handler grants rank-correct S");
         AssertEqual(true, handler.Session.character.Characters.Any(row => row.Id == granted.TemplateId), "MemberTarget handler applies new full character");
-        AssertEqual(60, response.ClientDrawInfo!.BottomTimes, "MemberTarget wire S guarantee resets");
+        // The reset limit is the effective rule row, so a ServerMods override moves the expectation with the data.
+        AssertEqual(TableReaderV2.Parse<DrawServerRuleTable>().Single(row => row.GroupId == 1).PityMax,
+            response.ClientDrawInfo!.BottomTimes, "MemberTarget wire S guarantee resets");
         Dictionary<int, int> goods = TableReaderV2.Parse<DrawPreviewGoodsTable>().ToDictionary(row => row.Id, row => row.TemplateId);
         DrawPreviewTable handlerPreview = TableReaderV2.Parse<DrawPreviewTable>().Single(row => row.Id == handlerDraw.Id);
         foreach (int id in handlerPreview.GoodsId.Concat(handlerPreview.UpGoodsId).Select(id => goods.GetValueOrDefault(id))

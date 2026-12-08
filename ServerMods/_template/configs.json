@@ -1,0 +1,10 @@
+{
+  "Configs/client_shops.json": {
+    "9001": {
+      "Id": 9001, "Name": "Example Shop", "RefreshTime": 0, "ClosedTime": 0,
+      "ManualRefreshTimes": 0, "ManualResetTimesLimit": 0, "RefreshCostId": 0, "RefreshCostCount": 0,
+      "TotalBuyTimes": 0, "BuyTimesLimit": 0, "ShowIds": [], "GoodsList": [],
+      "ScreenGroupList": [], "ConditionIds": [], "RefreshTips": null
+    }
+  }
+}

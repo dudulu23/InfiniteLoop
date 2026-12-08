@@ -1,3 +1,4 @@
+using AscNet.Common.Mods;
 using Newtonsoft.Json.Linq;
 
 namespace AscNet.Common.Util
@@ -7,9 +8,10 @@ namespace AscNet.Common.Util
         public static JObject LoadObject(string relativePath)
         {
             string path = ResolvePath(relativePath);
-            return File.Exists(path)
+            JObject document = File.Exists(path)
                 ? JObject.Parse(File.ReadAllText(path))
                 : new JObject();
+            return ServerMods.ApplyConfigOverrides(relativePath, document);
         }
 
         public static string LoadText(string relativePath)

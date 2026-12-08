@@ -1,0 +1,5 @@
+{
+  "name": "客户侧内容微调（暂存）",
+  "description": "暂存的本地改动：DrawPreview 101 的展示列表换成新角色，Reward 1304 多加一个子集合 13054。默认关闭，表文件与上游一致。",
+  "enabled": false
+}

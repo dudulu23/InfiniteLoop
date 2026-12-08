@@ -1,0 +1,8 @@
+{
+  "name": "卡池不写死",
+  "description": "用客户端抽卡表推导卡池目录（DrawScene/DrawPreview/DrawPredict/DrawServerCatalog），替代上游手写的 725 条卡池。关闭后回到上游写死目录，需重启服务器。",
+  "enabled": true,
+  "features": [
+    "draw.dynamic-catalog"
+  ]
+}

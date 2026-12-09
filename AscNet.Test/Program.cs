@@ -555,6 +555,11 @@ namespace AscNet.Test
                     ValidateTransfiniteAnchorRepair();
                     return;
                 }
+                if (args.Contains("--transfinite-prefight-only"))
+                {
+                    ValidateTransfinitePreFightCompatibility();
+                    return;
+                }
                 if (args.Contains("--transfinite-compat-only"))
                 {
                     ValidateTransfiniteCompatibility();
@@ -1572,6 +1577,12 @@ namespace AscNet.Test
                     return;
                 }
 
+                if (args.Contains("--self-choice-lotto-notice-only"))
+                {
+                    ValidateSelfChoiceLottoScrollNotice().GetAwaiter().GetResult();
+                    return;
+                }
+
                 if (args.Contains("--sync-read-game-notice-compat-only"))
                 {
                     ValidateSyncReadGameNoticeRequestCompatibility();
@@ -1609,6 +1620,7 @@ namespace AscNet.Test
                 }
 
                 Step("ValidateFreeNotice", () => ValidateFreeNotice());
+                Step("ValidateSelfChoiceLottoScrollNotice", () => ValidateSelfChoiceLottoScrollNotice().GetAwaiter().GetResult());
                 Step("ValidateCerberusGameCompatibility", () => ValidateCerberusGameCompatibility());
                 Step("ValidateProfileCompatibility", () => ValidateProfileCompatibility());
                 Step("ValidateTrpgCompatibility", () => ValidateTrpgCompatibility());
@@ -1655,6 +1667,7 @@ namespace AscNet.Test
                 Step("ValidateStrongholdSweepCompatibility", () => ValidateStrongholdSweepCompatibility());
                 Step("ValidateStrongholdRelatedFightCompatibility", () => ValidateStrongholdRelatedFightCompatibility());
                 Step("ValidateTransfiniteAnchorAchievementCompatibility", () => ValidateTransfiniteAnchorAchievementCompatibility());
+                Step("ValidateTransfinitePreFightCompatibility", () => ValidateTransfinitePreFightCompatibility());
                 Step("ValidateUnhandledRequestAnswered", () => ValidateUnhandledRequestAnswered());
                 Step("ValidateOldSaveExtraElements", () => ValidateOldSaveExtraElements());
                 Step("ValidateStrongholdRuneList", () => ValidateStrongholdRuneList());
@@ -25089,7 +25102,7 @@ namespace AscNet.Test
             AssertIntegerList([760_261], firstGroups[0]!["NpcList"]![0]!["BufferIds"]!.Select(value => value.Value<long>()).ToArray(), "War Zone first normalized NPC buffers");
             AssertIntegerList([760_261], firstGroups[firstGroups.Count - 1]!["NpcList"]![0]!["BufferIds"]!.Select(value => value.Value<long>()).ToArray(), "War Zone last normalized NPC buffers");
             AssertEqual(520, firstGroups[0]!["NpcList"]![0]!.Value<int>("Level"), "War Zone first normalized NPC level");
-            AssertEqual((int)Math.Round(509d * (1d + 0.5d * (firstGroups.Count - 1))), firstGroups[firstGroups.Count - 1]!["NpcList"]![0]!.Value<int>("Level"), "War Zone last normalized NPC level with per-wave ramp");
+            AssertEqual(509, firstGroups[firstGroups.Count - 1]!["NpcList"]![0]!.Value<int>("Level"), "War Zone last normalized NPC level stays flat for client wave ramp");
             AssertEqual(0, firstGroups[0]!["NpcList"]![0]!["MagicInfos"]?.Count() ?? -1, "War Zone normalized NPC empty magic info");
             AssertEqual(0, firstGroups[0]!["NpcList"]![0]!["AttrTable"]?.Count() ?? -1, "War Zone normalized NPC empty attributes");
             AssertEqual(0, firstGroups[0]!["NpcList"]![1]!["BufferIds"]?.Count() ?? -1, "War Zone normalized second NPC unbuffed");
@@ -25331,14 +25344,16 @@ namespace AscNet.Test
             AssertEqual(520, leaderLevel, "War Zone captured tier keeps the captured NPC level");
             double heroScoreRatio = (double)wzHeroChallenge.AvgScore / leaderChallenge.AvgScore;
             double legendScoreRatio = (double)legendChallenge.AvgScore / leaderChallenge.AvgScore;
-            AssertEqual((int)Math.Round(520d * Math.Pow(heroScoreRatio, 4) * (wzHeroChallenge.MinWaveRate + wzHeroChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate)), heroLevel, "War Zone Hero NPC level scales by WaveRate and AvgScore^4 ratio");
-            AssertEqual((int)Math.Round(520d * Math.Pow(legendScoreRatio, 4) * (legendChallenge.MinWaveRate + legendChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate)), legendLevel, "War Zone Legend NPC level scales by WaveRate and AvgScore^4 ratio");
+            AssertEqual((int)Math.Round(520d * Math.Pow(heroScoreRatio, 3.3) * (wzHeroChallenge.MinWaveRate + wzHeroChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate)), heroLevel, "War Zone Hero NPC level scales by WaveRate and AvgScore^3.3 ratio");
+            AssertEqual((int)Math.Round(520d * Math.Pow(legendScoreRatio, 3.3) * (legendChallenge.MinWaveRate + legendChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate)), legendLevel, "War Zone Legend NPC level scales by WaveRate and AvgScore^3.3 ratio");
             AssertEqual((int)Math.Round(520d * (vanguardChallenge.MinWaveRate + vanguardChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate)), vanguardLevel, "War Zone Vanguard NPC level scales with the tier's WaveRate");
             AssertEqual(true, legendLevel > heroLevel && heroLevel > leaderLevel && leaderLevel > vanguardLevel, "War Zone tiers scale strictly upward from Vanguard through Legend");
             JArray legendGroups = JArray.FromObject(zoneAFight.FightData.NpcGroupList!);
             long legendWave1 = legendGroups[0]!["NpcList"]![0]!.Value<long>("Level");
             long legendWave99 = legendGroups[legendGroups.Count - 1]!["NpcList"]![0]!.Value<long>("Level");
-            AssertEqual(true, legendWave99 > legendWave1 && legendWave99 <= 1_000_000L, "War Zone NPC levels ramp per wave and stay within the int32-safe clamp");
+            long expectedLegendWave99 = (long)Math.Round(509d * Math.Pow(legendScoreRatio, 3.3) * (legendChallenge.MinWaveRate + legendChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate));
+            AssertEqual(expectedLegendWave99, legendWave99, "War Zone Legend wave 99 stays flat (no server double-ramp) and matches tier scale");
+            AssertEqual(true, legendWave1 <= 200_000L && legendWave99 <= 200_000L, "War Zone NPC levels stay within the client-ramp int32-safe clamp");
             player.SimulatedBattlefield.ArenaLevel = savedWzLevel;
             player.SimulatedBattlefield.ArenaChallengeId = savedWzChallengeId;
             player.SimulatedBattlefield.ArenaDistributeMaxPoints = savedWzDistribution;

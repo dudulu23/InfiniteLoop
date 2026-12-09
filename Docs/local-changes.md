@@ -81,7 +81,7 @@ CN 4.8 客户端自带的 `Task.tab` 与 EN 表结构不一致，未做处理的
 | `proxy.py` (+9/−2) | `CN_CONFIG_HOSTS` 追加 CN 回退域名（`zspnsprod.*.aliyuncs.com`、`zspnsdlprod.kurogame.com`、`zspnsprod.kurogame.com`） | 不补这些域，CN 客户端的 `config.tab` 会拿到真实登录地址 |
 | `proxy.py` | `ApplicationVersion` 不再钉死常量：新增 `_request_application_version(flow)`，从 config.tab 请求路径 `/client/config/<cdnKey>/<pkg>/<客户端版本>/` 取版本回写；`ASCNET_APPLICATION_VERSION`（现 `4.9.0`）只作路径里取不到时的兜底 | 客户端升级（4.8.0 → 4.9.0）后不改代码即可；此前钉死 `4.8.0` 会让 4.9.0 客户端提示「版本不对」。`test_proxy.py` 新增对应用例 |
 | `AscNet/Program.cs` (+3/−0) | 启动时预热 `ItemTable` | 首次购买不再把懒加载算进事务 |
-| `AscNet.SDKServer/Controllers/ConfigController.cs` | PC 服务器对安卓客户端的接入改用上游方案：路由集合回到上游的「`standalone` + `android` 各两条 config.tab + 公告只注册 `standalone`/`config` 作用域」，删除本地的平台循环与 `/prod/client/notice/.../android/*.json` 路由；`HandleConfigRequest` 的 `Login-<region>-android` gate 改写、`/api/Login/Login-<region>-android` 路由均为上游实现 | 上游方案里安卓客户端经启动器 `GameProxyVpnService` + `Scripts/android/relay.py` 只把 config.tab 劫到本服，公告等其余请求仍走官方 CDN，因此本服不需要安卓平台公告路由。本地保留两项增强：`ASCNET_ANDROID_LOCAL_MODE` 公网防护（`/api/AscNet/android/*`）与公告版本兜底（未知版本用最新一套、同区域兄弟包复用公告目录） |
+| `AscNet.SDKServer/Controllers/ConfigController.cs` | PC 服务器对安卓客户端的接入改用上游方案：路由集合回到上游的「`standalone` + `android` 各两条 config.tab + 公告只注册 `standalone`/`config` 作用域」，删除本地的平台循环与 `/prod/client/notice/.../android/*.json` 路由；`HandleConfigRequest` 的 `Login-<region>-android` gate 改写、`/api/Login/Login-<region>-android` 路由均为上游实现 | 上游方案里安卓客户端经启动器 `GameProxyVpnService` + `Android/relay.py`（原 `Scripts/android/relay.py`，上游已移动目录）只把 config.tab 劫到本服，公告等其余请求仍走官方 CDN，因此本服不需要安卓平台公告路由。本地保留两项增强：`ASCNET_ANDROID_LOCAL_MODE` 公网防护（`/api/AscNet/android/*`）与公告版本兜底（未知版本用最新一套、同区域兄弟包复用公告目录） |
 
 ## 5. 测试
 
